@@ -1,0 +1,14 @@
+{
+  "dependencies": {
+    "@codemirror/lang-sql": "^6.10.0",
+    "@codemirror/theme-one-dark": "^6.1.3",
+    "codemirror": "^6.0.2",
+    "esbuild": "^0.25.12",
+    "sql-formatter": "^15.10.0",
+    "@codemirror/state": "6.7.6",
+    "@codemirror/view": "6.44.3"
+  },
+  "scripts": {
+    "build:editor": "esbuild editor-entry.js --bundle --minify --outfile=editor.js"
+  }
+}

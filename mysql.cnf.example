@@ -1,0 +1,8 @@
+[client]
+user=cmdb_monitor
+password="REPLACE_ME"
+
+# 可按端口覆盖默认采集账号，例如：
+# [client.3306]
+# user=cmdb_monitor
+# password="REPLACE_ME"

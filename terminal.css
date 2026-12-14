@@ -1,0 +1,55 @@
+.terminal { min-width: 0; overflow-wrap: anywhere; font-size: 13px; }
+.terminal [hidden] { display: none !important; }
+.terminal .panel-head, .terminal .flex { flex-wrap: wrap; gap: 8px; }
+.terminal p { color: var(--muted); line-height: 1.7; }
+.terminal form, .terminal label { display: grid; gap: 6px; min-width: 0; }
+.terminal form { gap: 14px; }
+.terminal input { background: var(--surface); border: 1px solid var(--line-strong); border-radius: 7px; font: inherit; color: var(--ink); padding: 9px 10px; min-width: 0; max-width: 100%; }
+.terminal input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-ring); }
+.terminal .gate { max-width: 420px; margin: clamp(16px, 6vh, 48px) auto; padding: 24px 20px 36px; }
+.terminal .cli-addr { display: grid; grid-template-columns: minmax(0, 1fr) 104px; gap: 10px; }
+.term-note { margin: 12px 18px 0; padding: 10px 14px; border-radius: 7px; background: var(--green-bg); color: var(--green); }
+.term-note.bad { color: var(--red); background: var(--red-bg); }
+.cli-pad { padding: 16px 18px; }
+.cli-screen {
+  background: #0d1117;
+  color: #e6edf3;
+  font: 13px/1.6 var(--font-code);
+  padding: 16px 18px 20px;
+  min-height: 460px;
+  max-height: 70vh;
+  overflow: auto;
+  border-top: 1px solid var(--line);
+  border-radius: 0 0 var(--r-panel) var(--r-panel);
+  cursor: text;
+}
+.cli-out {
+  margin: 0;
+  white-space: pre;
+  font: inherit;
+  color: inherit;
+  overflow-x: auto;
+}
+.cli-echo { color: #79c0ff; }
+.cli-meta { color: #8b949e; }
+.cli-err { color: #ff7b72; }
+.cli-input-row { display: flex; align-items: flex-start; gap: 8px; margin-top: 8px; }
+.cli-prompt { color: #3fb950; font-weight: 600; flex: none; user-select: none; }
+#cli-cmd {
+  flex: 1;
+  min-width: 0;
+  background: transparent;
+  border: 0;
+  outline: none;
+  resize: none;
+  padding: 0;
+  margin: 0;
+  color: #f0f6fc;
+  font: inherit;
+  line-height: 1.6;
+  caret-color: #58a6ff;
+}
+@media (max-width: 860px) {
+  .terminal .gate { grid-template-columns: minmax(0, 1fr); padding: 18px; gap: 18px; margin: 0; }
+  .cli-screen { min-height: 360px; }
+}

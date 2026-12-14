@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DB Console · MySQL 运维</title>
+<script src="/ui.js"></script>
+<link rel="stylesheet" href="/ui.css">
+<link rel="stylesheet" href="/monitor.css">
+<link rel="stylesheet" href="/slow.css">
+<link rel="stylesheet" href="/terminal.css">
+<body>
+<header class="mast">
+    <a class="brand" href="#" aria-label="MySQL CMDB 首页" title="MySQL CMDB"><span class="brand-mark"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v12a8 3 0 0 0 16 0V6M4 12a8 3 0 0 0 16 0"/></svg></span><span>DB Console</span></a>
+    <nav id="primary-nav" aria-label="主要导航"><a id="nav-assets" class="nav-link" href="#" aria-current="page" aria-label="数据库资产" title="数据库资产"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="7" rx="1"/><rect x="3" y="13" width="18" height="7" rx="1"/><path d="M7 7.5h.01M7 16.5h.01"/></svg><span>实例管理</span></a>
+    <a id="nav-agent" class="nav-link" href="#agent" aria-label="接入 Agent" title="接入 Agent"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-4-4 4 4 4-4M4 16v4h16v-4"/></svg><span>Agent 管理</span></a></nav>
+    <div class="mast-actions"><span class="refresh-time" id="updated" role="status"></span>
+        <details id="theme-menu" class="theme-menu"><summary class="button" aria-label="外观设置"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 4v16"/></svg><span>跟随系统</span></summary><div class="theme-options">
+          <button type="button" data-theme-choice="system" aria-pressed="true">跟随系统</button><button type="button" data-theme-choice="light" aria-pressed="false">浅色</button><button type="button" data-theme-choice="dark" aria-pressed="false">深色</button>
+        </div></details>
+        <button type="button" class="button primary" id="refresh" aria-label="刷新数据"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5m-4-3a8 8 0 0 1 13-3l2 6m-1 3a8 8 0 0 1-13 3l-2-6"/></svg><span>刷新数据</span></button>
+      </div>
+    </header>
+    <main>
+      <section id="inventory">
+        <div class="pagehead"><h1>实例总览</h1><a class="button primary" href="#agent">＋ 接入服务器</a></div>
+        <div id="summary" aria-label="资产状态">正在读取资产…</div>
+        <section class="panel" aria-labelledby="host-title">
+          <div class="panel-head asset-toolbar">
+            <div class="asset-controls"><h2 id="host-title">MySQL 实例</h2><div id="asset-view" class="segmented" aria-label="资产视图"><button type="button" data-asset-view="instances" aria-pressed="true">实例</button><button type="button" data-asset-view="hosts" aria-pressed="false">主机</button></div></div>
+            <div class="asset-controls"><label class="search"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 4 4"/></svg><input id="search" type="search" aria-label="搜索主机名、IP、端口或版本" placeholder="搜索实例、IP、端口或负责人"></label>
+            <select class="asset-sort" id="asset-sort" aria-label="资产排序"><option value="attention">需关注优先</option><option value="name">按主机名</option><option value="recent">最近上报</option></select></div>
+          </div>
+          <div class="tabs" id="filters" aria-label="资产状态筛选">
+            <button type="button" class="tab" data-filter="all" aria-pressed="true">全部实例</button>
+            <button type="button" class="tab" data-filter="ok" aria-pressed="false">采集正常</button>
+            <button type="button" class="tab" data-filter="issues" aria-pressed="false">需要排查</button>
+            <button type="button" class="tab" data-filter="stopped" aria-pressed="false">复制已停止</button>
+            <button type="button" class="tab" data-filter="offline" aria-pressed="false">离线</button>
+          </div>
+          <div id="tools" class="flex">
+            <select id="env" aria-label="环境"></select><select id="biz" aria-label="业务线"></select>
+            <select id="role" aria-label="角色"></select>
+            <button class="button" id="reset">重置</button>
+            <button class="button" id="batch" disabled>批量编辑</button>
+            <details id="columns"><summary class="button">显示列</summary><div></div></details>
+          </div>
+          <div id="hosts" class="scroll asset-table" role="region" aria-label="资产列表" tabindex="0"></div>
+          <div class="footer" id="count"></div>
+        </section>
+      </section>
+      <section id="detail" hidden></section>
+      <section id="enrollment" hidden>
+        <div class="intro"><h1>接入 Linux 服务器</h1><p>将 Agent 安装到运行 MySQL 的服务器，使它自动上报主机和实例指标。</p></div>
+        <div class="enroll">
+          <form class="panel enroll-pane" id="ssh-form">
+            <h2><span class="step-mark" aria-hidden="true">›_</span>通过 SSH 安装</h2>
+            <p>先验证目标和登录方式，再确认安装。账号需为 root 或可免密码 sudo。</p>
+            <div class="enroll-fields">
+              <label class="enroll-field">服务器地址<input id="ssh-host" placeholder="10.0.30.138" required maxlength="253" spellcheck="false"></label>
+              <label class="enroll-field">SSH 端口<input id="ssh-port" type="number" value="22" min="1" max="65535" required></label>
+              <label class="enroll-field">SSH 账号<input id="ssh-user" value="root" required maxlength="64" autocomplete="username"></label>
+              <label class="enroll-field full">CMDB 上报地址<input id="ssh-url" type="url" required spellcheck="false"></label>
+              <div class="enroll-field full">登录方式
+                <div class="segmented" id="ssh-auth-mode" role="group" aria-label="SSH 登录方式">
+                  <button type="button" data-auth-mode="password" aria-pressed="true">账号密码</button>
+                  <button type="button" data-auth-mode="key" aria-pressed="false">密钥登录</button>
+                </div>
+              </div>
+              <label class="enroll-field full" id="ssh-password-field">SSH 密码<input id="ssh-password" type="password" maxlength="512" autocomplete="off" placeholder="输入服务器 SSH 密码"></label>
+            </div>
+            <div id="ssh-status" class="notice" role="status" hidden></div>
+            <div id="ssh-pubkey-box" hidden>
+              <textarea id="ssh-pubkey" aria-label="平台部署公钥" readonly></textarea>
+              <div class="enroll-actions"><button class="button" id="copy-pubkey" type="button">复制公钥</button><span id="copy-pubkey-status" class="muted" role="status"></span></div>
+            </div>
+            <div class="enroll-actions">
+              <button class="button primary" id="ssh-check" type="submit">验证 SSH 连接</button>
+              <button class="button primary" id="ssh-install" type="button" hidden>确认安装 Agent</button>
+            </div>
+          </form>
+          <section class="panel">
+            <h2><span class="step-mark" aria-hidden="true">↓</span>下载安装包</h2>
+            <p>Linux x86_64，内置 Go Agent、mysqld_exporter 0.21.0 和 node_exporter 1.13.1，无需 Python。</p>
+            <div class="enroll-actions"><a class="button" href="/downloads/mysql-cmdb-agent.tar.gz" download>下载 Agent 安装包</a></div>
+            <ol>
+              <li>上传后运行 <code>tar -xzf mysql-cmdb-agent.tar.gz</code>，然后在解压目录运行 <code>sudo sh install-agent.sh</code>。</li>
+              <li>把上报配置写入 <code>/etc/mysql-cmdb/agent.env</code>，文件权限设为 600。
+                <div class="enroll-actions"><button class="button" id="copy-agent-config" type="button">复制上报配置</button></div>
+                <textarea id="manual-agent-config" aria-label="上报配置" readonly hidden></textarea>
+                <span id="copy-agent-status" class="muted" role="status"></span>
+              </li>
+              <li>在 <code>/etc/mysql-cmdb/mysql.cnf</code> 填写 MySQL 监控账号。每个实例支持独立账号。</li>
+              <li>启动服务并查看上报日志。
+                <pre>sudo systemctl enable --now mysql-cmdb-agent
+sudo journalctl -u mysql-cmdb-agent -n 20</pre>
+              </li>
+            </ol>
+          </section>
+        </div>
+      </section>
+    </main>
+<script src="/monitor.js"></script>
+<script src="/enroll.js" defer></script>
+<script src="/slow.js" defer></script>
+<script src="/terminal.js"></script>
+<script src="/workspace.js"></script>
+</body>
+</html>

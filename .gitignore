@@ -1,0 +1,14 @@
+.env
+__pycache__/
+*.pyc
+mysql-cmdb-agent.zip
+mysql-cmdb-agent.tar.gz
+.exporter-download/
+compose.override.yaml
+proxy-certs/
+
+node_modules/
+agentgo/mysql-cmdb-agent
+preview.png
+instance-preview.png
+mobile.png

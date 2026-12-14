@@ -1,0 +1,24 @@
+name: mysql-cmdb
+services:
+  cmdb:
+    build: .
+    restart: unless-stopped
+    environment:
+      CMDB_TOKEN: ${CMDB_TOKEN:?在 .env 中设置采集令牌}
+      CMDB_MASTER_KEY: ${CMDB_MASTER_KEY:-}
+      CMDB_MYSQL_CA: ${CMDB_MYSQL_CA:-}
+      CMDB_REPORT_URL: ${CMDB_REPORT_URL:-http://10.44.81.164:${CMDB_AGENT_PORT:-8081}}
+    ports:
+      - "127.0.0.1:${CMDB_UI_PORT:-8080}:8080"
+      - "${CMDB_AGENT_BIND:-0.0.0.0}:${CMDB_AGENT_PORT:-8081}:8081"
+    volumes:
+      - cmdb-data:/data
+      - ./proxy-certs:/run/cmdb-proxy:ro
+      - ./mysql-cmdb-agent.tar.gz:/app/mysql-cmdb-agent.tar.gz:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8080/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+volumes:
+  cmdb-data:

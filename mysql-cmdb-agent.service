@@ -1,0 +1,17 @@
+[Unit]
+Description=MySQL CMDB Agent
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+EnvironmentFile=/etc/mysql-cmdb/agent.env
+ExecStart=/opt/mysql-cmdb/bin/mysql-cmdb-agent
+Restart=on-failure
+RestartSec=10
+NoNewPrivileges=yes
+ProtectSystem=full
+ProtectHome=read-only
+PrivateTmp=no
+
+[Install]
+WantedBy=multi-user.target
