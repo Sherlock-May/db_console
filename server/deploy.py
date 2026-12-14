@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 import paramiko
 
 
-BUNDLE = Path(__file__).with_name("mysql-cmdb-agent.tar.gz")
+BUNDLE = Path(__file__).resolve().parent.parent / "mysql-cmdb-agent.tar.gz"
 KNOWN = Path("/run/cmdb-ssh/known_hosts")
 REPORT_URL = os.environ.get("CMDB_REPORT_URL", "")
 IDENTITY_FILE = os.environ.get("CMDB_SSH_IDENTITY_FILE", "")

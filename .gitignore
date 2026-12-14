@@ -8,7 +8,7 @@ compose.override.yaml
 proxy-certs/
 
 node_modules/
-agentgo/mysql-cmdb-agent
+agent/mysql-cmdb-agent
 preview.png
 instance-preview.png
 mobile.png

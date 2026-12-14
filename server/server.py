@@ -24,15 +24,16 @@ TOKEN = os.environ["CMDB_TOKEN"].encode()
 if len(TOKEN) < 32:
     raise SystemExit("CMDB_TOKEN must have at least 32 characters")
 DB = os.environ.get("CMDB_DB", "/data/cmdb.sqlite")
-PAGE = Path(__file__).with_name("index.html").read_bytes()
-MONITOR_JS = Path(__file__).with_name("monitor.js").read_bytes()
-MONITOR_CSS = Path(__file__).with_name("monitor.css").read_bytes()
-ENROLL_JS = Path(__file__).with_name("enroll.js").read_bytes()
-SLOW_JS = Path(__file__).with_name("slow.js").read_bytes()
-SLOW_CSS = Path(__file__).with_name("slow.css").read_bytes()
-UI_CSS = Path(__file__).with_name("ui.css").read_bytes()
-UI_JS = Path(__file__).with_name("ui.js").read_bytes()
-WORKSPACE = Path(__file__).with_name("workspace.js").read_bytes()
+WEB = Path(__file__).resolve().parent.parent / "web"
+PAGE = (WEB / "index.html").read_bytes()
+MONITOR_JS = (WEB / "monitor.js").read_bytes()
+MONITOR_CSS = (WEB / "monitor.css").read_bytes()
+ENROLL_JS = (WEB / "enroll.js").read_bytes()
+SLOW_JS = (WEB / "slow.js").read_bytes()
+SLOW_CSS = (WEB / "slow.css").read_bytes()
+UI_CSS = (WEB / "ui.css").read_bytes()
+UI_JS = (WEB / "ui.js").read_bytes()
+WORKSPACE = (WEB / "workspace.js").read_bytes()
 RETENTION = 7 * 86400
 
 
@@ -66,9 +67,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(403, {"error": "invalid host"})
         if target.path == "/":
             return self.reply(200, PAGE, "text/html; charset=utf-8")
-        if target.path in ("/editor.js", "/terminal.js", "/terminal.css"):
+        if target.path in ("/terminal.js", "/terminal.css"):
             mime = "text/css" if target.path.endswith("css") else "text/javascript"
-            return self.reply(200, Path(__file__).with_name(target.path[1:]).read_bytes(), mime+"; charset=utf-8")
+            return self.reply(200, (WEB / target.path[1:]).read_bytes(), mime+"; charset=utf-8")
         if target.path == "/workspace.js":
             return self.reply(200, WORKSPACE, "text/javascript; charset=utf-8")
         if target.path == "/ui.css":
