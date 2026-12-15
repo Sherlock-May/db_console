@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -208,6 +209,7 @@ func hostMetrics(result object, m metrics, previous *cpuTotals) *cpuTotals {
 		}
 	}
 	result["cpu"] = nil
+	result["cpu_cores"] = runtime.NumCPU()
 	if previous != nil {
 		delta, idle := current.total-previous.total, current.idle-previous.idle
 		if delta > 0 && idle >= 0 && idle <= delta {
@@ -268,6 +270,16 @@ func mysqlMetrics(item object, m metrics) {
 	for _, field := range statusFields {
 		if n := m.scalar("mysql_global_status_" + strings.ToLower(field)); finite(n) {
 			status[field] = n
+		}
+	}
+	if _, ok := status["Innodb_deadlocks"]; !ok {
+		if n := m.scalar("mysql_info_schema_innodb_metrics_lock_lock_deadlocks_total"); finite(n) {
+			status["Innodb_deadlocks"] = n
+		}
+	}
+	if _, ok := status["Innodb_buffer_pool_pages_flushed"]; !ok {
+		if n, exists := m.series("mysql_global_status_buffer_pool_page_changes_total", "operation")["flushed"]; exists && finite(n) {
+			status["Innodb_buffer_pool_pages_flushed"] = n
 		}
 	}
 	status["Commands"] = m.series("mysql_global_status_commands_total", "command")

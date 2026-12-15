@@ -1,8 +1,8 @@
 [client]
-user=cmdb_monitor
-password="REPLACE_ME"
+user=monitor
+password="Mo@2026"
 
-# 可按端口覆盖默认采集账号，例如：
+# 默认使用 monitor / Mo@2026 采集，如需按端口覆盖可取消注释：
 # [client.3306]
-# user=cmdb_monitor
-# password="REPLACE_ME"
+# user=monitor
+# password="Mo@2026"

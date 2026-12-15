@@ -27,4 +27,4 @@ if [ ! -e /etc/mysql-cmdb/mysql.cnf ]; then
 fi
 install -m 0644 mysql-cmdb-agent.service /etc/systemd/system/mysql-cmdb-agent.service
 systemctl daemon-reload
-echo '填写 /etc/mysql-cmdb/agent.env 和 mysql.cnf，再运行 systemctl enable --now mysql-cmdb-agent'
+echo '安装完成。请填写 /etc/mysql-cmdb/agent.env 并运行 systemctl enable --now mysql-cmdb-agent，然后在 MySQL 中创建 monitor 监控账户。'

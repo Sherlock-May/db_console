@@ -30,6 +30,7 @@ def expire(db, now):
     db.execute("""UPDATE slow_jobs SET state='timeout',stage='任务超时，可重新分析'
                   WHERE expires<=? AND state IN ('queued','running')""", (now,))
     db.execute("DELETE FROM slow_jobs WHERE created<?", (now - 7 * 86400,))
+    db.execute("DELETE FROM slow_jobs WHERE kind='start' AND state NOT IN ('queued','running') AND created<?", (now - 600,))
     db.execute("DELETE FROM job_targets WHERE id NOT IN (SELECT id FROM slow_jobs)")
 
 
@@ -162,7 +163,11 @@ def handle(connect, query=None, request=None, reporter=False, audit=None):
             return result
         expire(db, now)
         if "id" in query:
-            return public(db, query["id"][0])
+            data = public(db, query["id"][0])
+            if data["kind"] == "start" and data["state"] not in ("queued", "running"):
+                db.execute("DELETE FROM slow_jobs WHERE id=?", (data["id"],))
+                db.execute("DELETE FROM job_targets WHERE id=?", (data["id"],))
+            return data
         if "snapshot" in query:
             kind = query["snapshot"][0]
             if kind not in INSPECTIONS:

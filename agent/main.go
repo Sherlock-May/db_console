@@ -30,7 +30,7 @@ const version = "2.1.1"
 type object = map[string]any
 
 var (
-	processName = regexp.MustCompile(`"(?:mysqld|mariadbd)",pid=(\d+)`)
+	processName = regexp.MustCompile(`"(?:mysqld|mariadbd)",(?:pid=)?(\d+)`)
 	sectionName = regexp.MustCompile(`(?m)^\s*\[([^\]\r\n]+)\]\s*$`)
 	client      = &http.Client{Timeout: 10 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
@@ -45,7 +45,7 @@ type endpoints struct {
 func discover(ctx context.Context) ([]*endpoints, error) {
 	processes := map[string]*endpoints{}
 	var result []*endpoints
-	for _, flag := range []string{"-Hltpn", "-Hlxpn"} {
+	for _, flag := range []string{"-ltpn", "-lxpn"} {
 		scan, cancel := context.WithTimeout(ctx, 6*time.Second)
 		output, err := exec.CommandContext(scan, "ss", flag).Output()
 		cancel()
@@ -63,7 +63,7 @@ func discover(ctx context.Context) ([]*endpoints, error) {
 				processes[match[1]] = entry
 				result = append(result, entry)
 			}
-			if flag == "-Hlxpn" {
+			if flag == "-lxpn" {
 				path := fields[4]
 				if strings.HasPrefix(path, "/") && !strings.HasSuffix(path, "mysqlx.sock") {
 					entry.sockets[path] = true

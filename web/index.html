@@ -73,6 +73,10 @@
               <textarea id="ssh-pubkey" aria-label="平台部署公钥" readonly></textarea>
               <div class="enroll-actions"><button class="button" id="copy-pubkey" type="button">复制公钥</button><span id="copy-pubkey-status" class="muted" role="status"></span></div>
             </div>
+            <div id="ssh-monitor-sql-box" hidden>
+              <textarea id="ssh-monitor-sql" aria-label="创建 MySQL 监控账户 SQL" rows="6" readonly></textarea>
+              <div class="enroll-actions"><button class="button" id="copy-monitor-sql" type="button">复制 SQL</button><span id="copy-monitor-sql-status" class="muted" role="status"></span></div>
+            </div>
             <div class="enroll-actions">
               <button class="button primary" id="ssh-check" type="submit">验证 SSH 连接</button>
               <button class="button primary" id="ssh-install" type="button" hidden>确认安装 Agent</button>
@@ -89,7 +93,13 @@
                 <textarea id="manual-agent-config" aria-label="上报配置" readonly hidden></textarea>
                 <span id="copy-agent-status" class="muted" role="status"></span>
               </li>
-              <li>在 <code>/etc/mysql-cmdb/mysql.cnf</code> 填写 MySQL 监控账号。每个实例支持独立账号。</li>
+              <li>在目标 MySQL 中执行以下 SQL 创建监控账户（创建后平台自动发现并采集）：
+                <pre>CREATE USER IF NOT EXISTS 'monitor'@'localhost' IDENTIFIED BY 'Mo@2026';
+CREATE USER IF NOT EXISTS 'monitor'@'127.0.0.1' IDENTIFIED BY 'Mo@2026';
+GRANT PROCESS, REPLICATION CLIENT, SELECT ON *.* TO 'monitor'@'localhost';
+GRANT PROCESS, REPLICATION CLIENT, SELECT ON *.* TO 'monitor'@'127.0.0.1';
+FLUSH PRIVILEGES;</pre>
+              </li>
               <li>启动服务并查看上报日志。
                 <pre>sudo systemctl enable --now mysql-cmdb-agent
 sudo journalctl -u mysql-cmdb-agent -n 20</pre>

@@ -8,16 +8,22 @@ const channels = instance => Array.isArray(instance.replication) ? instance.repl
 const stoppedChannel = channel => channel.io === 'No' && channel.sql === 'No' &&
   [channel.io_errno, channel.sql_errno].every(code => code === 0 || code === '0')
 function instanceState(instance) {
-  if (instance.identity_error) return ['标识冲突','warn']
-  if (instance.error) return ['采集失败','warn']
-  if (instance.replication_error) return ['复制信息不可用','warn']
+  if (instance.identity_error) return ['标识冲突','warn',instance.identity_error]
+  if (instance.error) {
+    const tip = /无法连接或登录/.test(instance.error)
+      ? '采集账号未创建（请在 MySQL 中创建 monitor 监控账户）'
+      : instance.error
+    return ['采集失败','warn',tip]
+  }
+  if (instance.replication_error) return ['复制信息不可用','warn',instance.replication_error]
   if (channels(instance).some(c => (c.io !== 'Yes' || c.sql !== 'Yes') && !stoppedChannel(c))) return ['复制异常','warn']
   if (channels(instance).some(stoppedChannel)) return ['复制已停止','pause']
   return ['采集正常','ok']
 }
 const hasIssue = instance => instanceState(instance)[1] === 'warn'
 const hasStopped = instance => instanceState(instance)[1] === 'pause'
-const badge = (label, style = '') => '<span class="badge '+style+'">'+label+'</span>'
+const badge = (label, style = '', tip = '') =>
+  '<span class="badge '+style+(tip?'" data-tip="'+esc(tip):'')+'">'+label+'</span>'
 const hostStatus = host => online(host) ? badge('在线','ok') : badge('离线')
 const meter = (value, label) => Number.isFinite(value)
   ? '<span class="meter"><progress'+(value>=90?' class="hot"':'')+' max="100" value="'+value+'" aria-label="'+label+'"></progress><span class="mono">'+pct(value)+'</span></span>'
@@ -75,7 +81,7 @@ function catalog(){
   }
   for(const r of fleet){
     r.role=channels(r.i).length?(r.children.length?'级联中继':'从库'):r.children.length?'主库':
-      Array.isArray(r.i.replication)&&!r.i.error?'单机（推断）':'角色待确认'
+      Array.isArray(r.i.replication)&&!r.i.error?'单机':'角色待确认'
   }
 }
 function options(id,name,values){
@@ -178,10 +184,27 @@ function topology(r,errors){
   return block('复制拓扑',graph+summary+(lines.length?rowsTable(['方向','节点','通道','I/O','SQL','延迟','错误码'],lines.map(([side,c,x])=>[side,esc(x?addr(x):c.source),esc(c.name),esc(c.io),esc(c.sql),c.io==='Yes'&&c.sql==='Yes'&&c.lag!=null?esc(c.lag)+' 秒':'未知',esc(c.io_errno)+' / '+esc(c.sql_errno)])):'<p class="empty">仅展示已发现的复制关系，未接入的下游可能不可见。</p>'))
 }
 function basic(r,v={},errors){
-  const {h,i}=r,m=i.meta
-  const uptime=i.status?.Uptime
-  return block('实例信息',kv({'主机名':h.hostname,'管理 IP':h.ip,'网卡 IP':h.addresses?.join(', '),'实际监听':i.listeners?.join(', ')||'未上报 TCP 监听',[i.meta.address?'确认的连接地址':'发现地址（待确认）']:addr(r),'Socket':v.socket||i.socket||i.sockets?.join(', '),'版本':i.version,'架构':v.version_compile_machine||i.arch,'运行时间':uptime?Math.floor(uptime/86400)+' 天 '+Math.floor(uptime%86400/3600)+' 小时':'—','字符集':v.character_set_server||i.charset,'排序规则':v.collation_server,'Server ID':i.server_id,'UUID':v.server_uuid||i.server_uuid,'数据目录':v.datadir||i.datadir,'慢日志路径':v.slow_query_log_file,'慢日志阈值':v.long_query_time&&v.long_query_time+' s','Binlog':v.log_bin,'GTID':v.gtid_mode,'只读':v.read_only??String(i.read_only??'—'),'连接数':(i.status?.Threads_connected??'—')+' / '+(i.max_connections??'—'),'最近上报':stamp(h.seen)}))+
-    block('业务信息',kv(Object.fromEntries(Object.entries(fields).map(([k,v])=>[v,m[k]]))))+topology(r,errors)
+  const {h,i}=r
+  const bp=Number(v.innodb_buffer_pool_size||i.buffer_pool_size)
+  const gtid=v.gtid_mode||i.gtid_mode
+  const gtidText=gtid?((gtid==='ON'||gtid==='ON_PERMISSIVE')?'已开启 ('+gtid+')':'未开启 ('+gtid+')'):'—'
+  const slowFile=v.slow_query_log_file||i.slow_query_log_file
+  const slowTime=v.long_query_time||i.long_query_time
+  const infoHead=`<div class="panel-head"><h2>实例信息</h2><span class="muted">最近上报 ${esc(stamp(h.seen))}</span></div>`
+  return `<section class="panel">${infoHead}${kv({
+    '主机名':h.hostname,
+    '连接地址':addr(r),
+    'MySQL 版本':i.version,
+    '实例角色':r.role,
+    '主机规格':[h.cpu_cores&&h.cpu_cores+' 核',h.memory?.total&&gib(h.memory.total)].filter(Boolean).join(' / ')||'—',
+    'Buffer Pool':bp>0?size(bp):'—',
+    '连接数':(i.status?.Threads_connected??'—')+' / '+(i.max_connections??'—'),
+    '数据目录':v.datadir||i.datadir,
+    '慢日志路径':slowFile,
+    '慢日志阈值':slowTime?Number(slowTime)+' 秒':'—',
+    'GTID 模式':gtidText,
+    '默认字符集':v.character_set_server||i.charset
+  })}</section>`+topology(r,errors)
 }
 function parameters(r,v){
   const pool=Number(v.innodb_buffer_pool_size),ram=r.h.memory?.total
@@ -313,7 +336,7 @@ function render(force=false){
   }
   const header=`<div class="pagehead"><div><div class="flex"><h1>${esc(label(r))}</h1>${badge(...r.state)} ${i.meta.environment?badge(esc(i.meta.environment),i.meta.environment==='生产'?'pause':'blue'):''}</div>
     <p>${esc(join([addr(r),r.role,i.version&&'MySQL '+i.version,h.agent_version&&'Agent '+h.agent_version]))}</p></div>
-    <div class="flex"><a class="button primary" href="${nodeLink(r,'terminal')}">登录数据库</a>${btn('copy/'+i.uid,'复制地址')}${btn('edit/'+i.uid,'编辑资料')}</div></div>`+
+    <div class="flex"><a class="button primary" href="${nodeLink(r,'terminal')}">登录数据库</a>${btn('copy/'+i.uid,'复制地址')}</div></div>`+
     [i.error,i.replication_error,h.host_error,h.mysql_config_error,!online(h)&&'Agent 离线，显示最后一次上报'].filter(Boolean).map(t=>`<p class="empty warn">${esc(t)}</p>`).join('')
   if(byId('heading').innerHTML!==header)byId('heading').innerHTML=header
   if(tab==='terminal'){

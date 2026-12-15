@@ -2,7 +2,7 @@
   const date = unix => new Date(unix*1000).toLocaleString('zh-CN',{hour12:false})
   const num = value => typeof value==='number' && Number.isFinite(value) ?
     (value!==0 && Math.abs(value)<.001 ? value.toPrecision(2) : value.toLocaleString('zh-CN',{maximumFractionDigits:3})) : '—'
-  const ranges = [[900,'最近 15 分钟'],[3600,'最近 1 小时'],[21600,'最近 6 小时'],[86400,'最近 24 小时'],[604800,'最近 7 天'],['custom','自定义']]
+  const presets = [[900,'15分'],[3600,'1小时'],[21600,'6小时'],[86400,'24小时'],[604800,'7天']]
   const sorts = {
     detail: [['time','执行时间'],['query','执行时长'],['lock','锁等待时长'],['examined','解析行数'],['sent','返回行数']],
     stats: [['total','总执行时长'],['count','执行次数'],['max','最长执行时长'],['avg','平均执行时长'],['lock','总锁等待时长'],['examined','解析行数']]
@@ -10,7 +10,6 @@
   const detailKey = {time:0,query:1,lock:2,examined:3,sent:4}
   const enableSQL = 'SET GLOBAL slow_query_log = ON;\nSET GLOBAL long_query_time = 1;'
   const onlineJob = state => state==='running' || state==='queued'
-  const stateName = {queued:'排队中',running:'运行中',done:'完成',failed:'失败',timeout:'超时',cancelled:'已取消'}
   const kv = pairs => pairs.map(([k,v]) => '<div class="slow-kv"><span>'+k+'</span><b>'+v+'</b></div>').join('')
   const timeInput = epoch => {
     const d = new Date(epoch*1000)
@@ -30,13 +29,15 @@
   function dispose() {
     if (!ctx) return
     clearTimeout(ctx.timer)
-    ctx.root.onclick = ctx.root.onchange = ctx.root.onsubmit = null
+    ctx.root.onclick = ctx.root.onchange = ctx.root.oninput = ctx.root.onsubmit = null
+    ctx.report = null
+    ctx.view = []
     ctx = null
   }
 
   function mount(host, item, root) {
     dispose()
-    const c = ctx = {host, item, root, tab:'detail', report:null, job:null, view:[], page:0, size:30, sort:{detail:'time',stats:'total'}, timer:0,
+    const c = ctx = {host, item, root, tab:'detail', preset:86400, report:null, job:null, view:[], page:0, size:30, sort:{detail:'time',stats:'total'}, timer:0,
       address:String(item.endpoint||item.port||item.ports?.[0]||item.sockets?.[0])}
     const q = s => root.querySelector(s)
     const alive = () => ctx === c
@@ -45,14 +46,15 @@
       '<div class="slow-info" id="slow-info"></div>'+
       '<div class="db-navigation"><div class="db-tabs" id="slow-tabs"><button type="button" data-tab="detail" aria-pressed="true">慢日志明细</button>'+
         '<button type="button" data-tab="stats" aria-pressed="false">慢日志统计</button></div></div>'+
-      '<form class="slow-bar" id="slow-form"><select id="slow-range" aria-label="时间范围">'+
-        ranges.map(([v,l]) => '<option value="'+v+'"'+(v===86400?' selected':'')+'>'+l+'</option>').join('')+'</select>'+
-        '<span class="slow-custom" hidden><input id="slow-from" type="datetime-local" step="1" aria-label="开始时间"> 至 <input id="slow-to" type="datetime-local" step="1" aria-label="结束时间"></span>'+
+      '<form class="slow-bar" id="slow-form">'+
+        '<div class="segmented slow-presets" role="group" aria-label="快捷时间">'+
+          presets.map(([v,l]) => '<button type="button" data-preset="'+v+'" aria-pressed="'+(v===c.preset)+'">'+l+'</button>').join('')+
+        '</div>'+
+        '<span class="slow-range-box"><input id="slow-from" type="datetime-local" step="1" required aria-label="开始时间"><span>至</span><input id="slow-to" type="datetime-local" step="1" required aria-label="结束时间"></span>'+
         '<button class="button primary slow-run">查询</button><button class="button" type="button" data-slow="cancel" hidden>取消</button>'+
         '<select id="slow-schema" aria-label="数据库" disabled><option value="">全部数据库</option></select>'+
         '<select id="slow-sort" aria-label="排序"></select>'+
-        '<button class="button" type="button" data-slow="csv" disabled>导出 CSV</button>'+
-        '<select id="slow-hist" aria-label="以往报告"><option value="">以往报告</option></select></form>'+
+        '<button class="button" type="button" data-slow="csv" disabled>导出 CSV</button></form>'+
       '<div class="slow-progress" role="status" hidden><span></span><progress hidden></progress></div>'+
       '<p class="slow-notes" hidden></p>'+
       '<div id="slow-table" class="scroll"></div>'+
@@ -60,6 +62,24 @@
         [30,50,100].map(n => '<option value="'+n+'">每页 '+n+' 条</option>').join('')+'</select>'+
         '<button class="button" type="button" data-slow="prev">上一页</button><span id="slow-page"></span><button class="button" type="button" data-slow="next">下一页</button></div></div>'+
       '</section>'
+
+    function syncBounds() {
+      const now = Math.floor(Date.now()/1000)
+      const minVal = timeInput(now - 604800), maxVal = timeInput(now)
+      q('#slow-from').min = q('#slow-to').min = minVal
+      q('#slow-from').max = q('#slow-to').max = maxVal
+      return now
+    }
+
+    function applyPreset(span) {
+      c.preset = span
+      root.querySelectorAll('[data-preset]').forEach(b => b.setAttribute('aria-pressed', String(Number(b.dataset.preset) === span)))
+      if (span) {
+        const now = syncBounds()
+        q('#slow-from').value = timeInput(now - span)
+        q('#slow-to').value = timeInput(now)
+      }
+    }
 
     function notice(message, tone = '', busy = false) {
       q('.slow-progress').hidden = !message
@@ -108,9 +128,9 @@
     function paint() {
       const report = c.report
       const holder = q('#slow-table'), pager = q('.slow-pager')
-      if (!report) { holder.innerHTML = '<p class="empty">选择时间范围后点击「查询」，或在「以往报告」中打开历史结果。</p>'; pager.hidden = true; return }
+      if (!report) { holder.innerHTML = '<p class="empty">选择最近 7 天内的时间范围后，点击「查询」获取慢日志。</p>'; pager.hidden = true; return }
       if (c.tab === 'detail' && !report.detail) {
-        holder.innerHTML = '<p class="empty">该报告由旧版 Agent 生成，没有慢日志明细。请升级 Agent 后重新查询。</p>'; pager.hidden = true; return
+        holder.innerHTML = '<p class="empty">该实例 Agent 版本较旧，未返回慢日志明细。请升级 Agent 后重新查询。</p>'; pager.hidden = true; return
       }
       c.view = rows()
       const pages = Math.max(1, Math.ceil(c.view.length/c.size))
@@ -150,14 +170,6 @@
       paint()
     }
 
-    async function history() {
-      const {jobs} = await api({host:host.id, instance:c.address, uid:item.uid})
-      if (!alive()) return null
-      q('#slow-hist').innerHTML = '<option value="">以往报告</option>'+jobs.map(j =>
-        '<option value="'+esc(j.id)+'">'+date(j.created)+' · '+(stateName[j.state]||esc(j.state))+'</option>').join('')
-      return jobs
-    }
-
     function track(job) {
       c.job = job
       clearTimeout(c.timer)
@@ -172,29 +184,37 @@
             const data = await api({id:job.id})
             if (alive() && c.job?.id === job.id) track(data)
           } catch {
-            if (alive() && c.job?.id === job.id) { notice('查询任务状态失败，可在「以往报告」中重新打开。', 'error'); q('.slow-run').disabled = false }
+            if (alive() && c.job?.id === job.id) { notice('查询任务状态失败，请重新点击查询。', 'error'); q('.slow-run').disabled = false }
           }
         }, 850)
         return
       }
-      if (job.kind === 'start') { showReport(job); history().catch(() => {}) }
+      if (job.kind === 'start') showReport(job)
       const error = job.result?.error
       notice(error || (job.state === 'done' ? (job.result?.config?.enabled === 'unknown' ? '无法确认慢日志状态。' : '') : job.stage),
         error || job.state !== 'done' ? 'error' : '')
     }
 
     async function submit(action) {
-      q('.slow-run').disabled = true
       const request = {action, host:host.id, instance:c.address, uid:item.uid}
       if (action === 'start') {
-        const span = q('#slow-range').value
-        request.end = Math.floor(Date.now()/1000)
-        request.start = request.end-Number(span)
-        if (span === 'custom') {
+        const now = syncBounds()
+        if (c.preset) {
+          request.end = now
+          request.start = now - c.preset
+          q('#slow-from').value = timeInput(request.start)
+          q('#slow-to').value = timeInput(request.end)
+        } else {
           request.start = Math.floor(Date.parse(q('#slow-from').value)/1000)
           request.end = Math.floor(Date.parse(q('#slow-to').value)/1000)
+          if (!Number.isFinite(request.start) || !Number.isFinite(request.end) || request.end <= request.start ||
+              request.start < now - 604800 - 60 || request.end > now + 60) {
+            notice('请选择最近 7 天内的有效起止时间。', 'error')
+            return
+          }
         }
       }
+      q('.slow-run').disabled = true
       try {
         const task = await api(null, request)
         if (alive()) track(task)
@@ -230,25 +250,18 @@
     }
 
     root.onsubmit = event => { if (event.target.id === 'slow-form') { event.preventDefault(); submit('start') } }
-    root.onchange = async event => {
+    root.oninput = event => {
+      if (event.target.id === 'slow-from' || event.target.id === 'slow-to') applyPreset(0)
+    }
+    root.onchange = event => {
       const id = event.target.id
-      if (id === 'slow-range') {
-        const custom = event.target.value === 'custom'
-        q('.slow-custom').hidden = !custom
-        if (custom) {
-          const now = Math.floor(Date.now()/1000)
-          q('#slow-from').value = timeInput(now-3600)
-          q('#slow-to').value = timeInput(now)
-        }
-      } else if (id === 'slow-sort') { c.sort[c.tab] = event.target.value; c.page = 0; paint() }
+      if (id === 'slow-sort') { c.sort[c.tab] = event.target.value; c.page = 0; paint() }
       else if (id === 'slow-schema') { c.page = 0; paint() }
       else if (id === 'slow-size') { c.size = Number(event.target.value); c.page = 0; paint() }
-      else if (id === 'slow-hist' && event.target.value) {
-        try { const job = await api({id:event.target.value}); if (alive()) track(job) }
-        catch (error) { if (alive()) notice(error.message, 'error') }
-      }
     }
     root.onclick = async event => {
+      const preset = event.target.closest('[data-preset]')?.dataset.preset
+      if (preset) { applyPreset(Number(preset)); return }
       const tab = event.target.closest('[data-tab]')?.dataset.tab
       if (tab && tab !== c.tab) {
         c.tab = tab
@@ -275,16 +288,9 @@
     }
 
     info(null)
+    applyPreset(c.preset)
     sortOptions()
     paint()
-    // Open the newest finished report so the page is not empty on entry.
-    history().then(async jobs => {
-      const last = jobs?.find(j => j.state === 'done')
-      if (last && alive() && !c.report) {
-        const job = await api({id:last.id})
-        if (alive() && !c.report) track(job)
-      }
-    }).catch(() => {})
   }
 
   window.slowLog = {mount, dispose}

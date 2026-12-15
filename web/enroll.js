@@ -6,6 +6,15 @@
   const status = el('ssh-status')
   const pubBox = el('ssh-pubkey-box')
   const pubText = el('ssh-pubkey')
+  const sqlBox = el('ssh-monitor-sql-box')
+  const sqlText = el('ssh-monitor-sql')
+  const MONITOR_SQL = [
+    "CREATE USER IF NOT EXISTS 'monitor'@'localhost' IDENTIFIED BY 'Mo@2026';",
+    "CREATE USER IF NOT EXISTS 'monitor'@'127.0.0.1' IDENTIFIED BY 'Mo@2026';",
+    "GRANT PROCESS, REPLICATION CLIENT, SELECT ON *.* TO 'monitor'@'localhost';",
+    "GRANT PROCESS, REPLICATION CLIENT, SELECT ON *.* TO 'monitor'@'127.0.0.1';",
+    'FLUSH PRIVILEGES;'
+  ].join('\n')
   let authMode = 'password', pending = false
 
   function show(text, tone = '') {
@@ -22,6 +31,7 @@
     if (mode !== 'password') password.value = ''
     install.hidden = true
     pubBox.hidden = true
+    sqlBox.hidden = true
     status.hidden = true
   }
 
@@ -38,6 +48,7 @@
     form.dataset.pending = action
     for (const field of form.querySelectorAll('button,input')) field.disabled = true
     pubBox.hidden = true
+    sqlBox.hidden = true
     show(action === 'install' ? '正在上传 Agent、检查上报地址并启动服务…' : '正在验证 SSH 连接…')
     try {
       const result = await post('/api/agent/ssh', {
@@ -59,7 +70,10 @@
         show('已通过' + (result.method === 'key' ? '密钥' : '密码') + '登录 ' + result.hostname + '。确认后将安装并启动 Agent。', 'ok')
       } else if (result.state === 'installed') {
         password.value = ''
-        show('已安装并启动 ' + result.hostname + ' 的 Agent。上报后可在实例管理中查看；新接入实例还需配置 MySQL 监控账号。', 'ok')
+        show('已安装并启动 ' + result.hostname + ' 的 Agent。请在目标 MySQL 中执行下方 SQL 创建监控账户，创建后平台会自动发现并开始采集。', 'ok')
+        sqlText.value = MONITOR_SQL
+        sqlBox.hidden = false
+        el('copy-monitor-sql-status').textContent = ''
       }
     } catch (error) {
       show(error.message, 'warn')
@@ -80,6 +94,7 @@
     install.hidden = true
     if (id !== 'ssh-password') {
       pubBox.hidden = true
+      sqlBox.hidden = true
       status.hidden = true
     }
   })
@@ -92,10 +107,19 @@
       el('copy-pubkey-status').textContent = '请手动复制上方选中的公钥'
     }
   })
+  el('copy-monitor-sql').addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(sqlText.value)
+      el('copy-monitor-sql-status').textContent = 'SQL 已复制'
+    } catch {
+      sqlText.select()
+      el('copy-monitor-sql-status').textContent = '请手动复制上方选中的 SQL'
+    }
+  })
   window.addEventListener('hashchange', () => {
     if (location.hash !== '#agent') {
       password.value = ''
-      install.hidden = pubBox.hidden = status.hidden = true
+      install.hidden = pubBox.hidden = sqlBox.hidden = status.hidden = true
       el('manual-agent-config').value = ''
       el('manual-agent-config').hidden = true
     }

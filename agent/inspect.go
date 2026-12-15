@@ -39,9 +39,29 @@ func identify(ctx context.Context, config string, ep *endpoints, item object) {
 		return
 	}
 	defer db.Close()
-	var uuid, dir, arch, charset, socket string
-	if db.QueryRowContext(ctx, "SELECT @@server_uuid,@@datadir,@@version_compile_machine,@@character_set_server,@@socket").Scan(&uuid, &dir, &arch, &charset, &socket) == nil {
-		item["server_uuid"], item["datadir"], item["arch"], item["charset"], item["socket"] = uuid, dir, arch, charset, socket
+	rows, err := db.QueryContext(ctx, `SHOW GLOBAL VARIABLES WHERE Variable_name IN
+		('server_uuid','datadir','version_compile_machine','character_set_server','socket',
+		 'slow_query_log','slow_query_log_file','long_query_time','gtid_mode','innodb_buffer_pool_size')`)
+	if err != nil {
+		return
+	}
+	defer rows.Close()
+	vars := map[string]string{}
+	for rows.Next() {
+		var k, v string
+		if rows.Scan(&k, &v) == nil {
+			vars[strings.ToLower(k)] = v
+		}
+	}
+	for dst, src := range map[string]string{
+		"server_uuid": "server_uuid", "datadir": "datadir", "arch": "version_compile_machine",
+		"charset": "character_set_server", "socket": "socket", "slow_query_log": "slow_query_log",
+		"slow_query_log_file": "slow_query_log_file", "long_query_time": "long_query_time",
+		"gtid_mode": "gtid_mode", "buffer_pool_size": "innodb_buffer_pool_size",
+	} {
+		if v := vars[src]; v != "" {
+			item[dst] = v
+		}
 	}
 }
 

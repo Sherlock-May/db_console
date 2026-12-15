@@ -271,24 +271,37 @@ const mysqlMonitor = (() => {
     const field = find('.db-field'), svg = find('svg'), cross = find('.db-crosshair'), brush = find('.db-brush')
     const tooltip = find('.db-tooltip'), legend = find('.db-legend')
     let model, detailIndex = -1, drag = null, frame = 0, chartSignature = ''
-    const hide = () => { tooltip.hidden = true; cross.setAttribute('visibility','hidden') }
+    const hide = (broadcast = false) => {
+      tooltip.hidden = true
+      cross.setAttribute('visibility','hidden')
+      if (broadcast && !modal) actions.hover?.(null, card)
+    }
     const x = ts => (ts-model.start)/(model.end-model.start)*1000
     const pos = event => Math.min(1,Math.max(0,(event.clientX-svg.getBoundingClientRect().left)/svg.clientWidth))
     const at = ratio => model.start+ratio*(model.end-model.start)
 
-    function tip(index) {
-      if (!model || index < 0 || index >= model.rows.length) return hide()
+    function tip(index, showPopup = true) {
+      if (!model || index < 0 || index >= model.rows.length) return hide(showPopup)
       const row = model.rows[index], coordinate = x(row.seen)
       detailIndex = index
       cross.setAttribute('x1',coordinate)
       cross.setAttribute('x2',coordinate)
       cross.setAttribute('visibility','visible')
+      if (!showPopup) { tooltip.hidden = true; return }
       tooltip.innerHTML = '<time>'+precise(row.seen)+'</time>'+model.visible.map(({series,i}) =>
         '<div><span><i class="db-marker" style="--series:'+seriesColor(series.label,i)+'"></i>'+esc(series.label)+'</span><b>'+
         esc(display(series.values[index],model.plot))+'</b></div>').join('')
       tooltip.hidden = false
       const width = tooltip.offsetWidth, target = coordinate/1000*field.clientWidth
       tooltip.style.left = Math.max(0,Math.min(field.clientWidth-width,target+10+(target+width+10>field.clientWidth?-width-20:0)))+'px'
+      if (!modal) actions.hover?.(row.seen, card)
+    }
+
+    function syncCursor(ts) {
+      if (!model || ts == null) return hide(false)
+      const index = nearest(model.rows, ts)
+      if (index < 0 || Math.abs(ts - model.rows[index].seen) > GAPS / 2) hide(false)
+      else tip(index, false)
     }
 
     svg.addEventListener('pointermove', event => {
@@ -302,14 +315,14 @@ const mysqlMonitor = (() => {
       cancelAnimationFrame(frame)
       frame = requestAnimationFrame(() => {
         const time = at(ratio), index = nearest(model.rows,time)
-        if (index < 0 || Math.abs(time-model.rows[index].seen)>GAPS/2) hide()
-        else tip(index)
+        if (index < 0 || Math.abs(time-model.rows[index].seen)>GAPS/2) hide(true)
+        else tip(index, true)
       })
     })
     svg.addEventListener('pointerdown',event => {
       if (event.button !== 0 || event.pointerType === 'touch') return
       drag = pos(event)
-      hide()
+      hide(true)
       svg.setPointerCapture(event.pointerId)
     })
     svg.addEventListener('pointerup',event => {
@@ -320,17 +333,17 @@ const mysqlMonitor = (() => {
       drag = null
       brush.setAttribute('visibility','hidden')
     })
-    svg.addEventListener('pointercancel',() => { drag = null; brush.setAttribute('visibility','hidden'); hide() })
-    svg.addEventListener('pointerleave',() => { cancelAnimationFrame(frame); if (drag === null) hide() })
-    svg.addEventListener('blur',hide)
+    svg.addEventListener('pointercancel',() => { drag = null; brush.setAttribute('visibility','hidden'); hide(true) })
+    svg.addEventListener('pointerleave',() => { cancelAnimationFrame(frame); if (drag === null) hide(true) })
+    svg.addEventListener('blur',() => hide(true))
     svg.addEventListener('keydown',event => {
       if (!['ArrowLeft','ArrowRight','Home','End','Escape'].includes(event.key)) return
       event.preventDefault()
-      if (event.key === 'Escape') return hide()
+      if (event.key === 'Escape') return hide(true)
       const count = model.rows.length
       const index = detailIndex < 0 ? count-1 : detailIndex
       tip(event.key === 'Home' ? 0 : event.key === 'End' ? count-1 :
-        Math.max(0,Math.min(count-1,index+(event.key==='ArrowLeft'?-1:1))))
+        Math.max(0,Math.min(count-1,index+(event.key==='ArrowLeft'?-1:1))), true)
     })
     card.addEventListener('click',event => {
       const control = event.target.closest('button')
@@ -406,7 +419,7 @@ const mysqlMonitor = (() => {
       detailIndex = stamp === undefined ? -1 : nearest(rows,stamp)
       if (!tooltip.hidden && detailIndex >= 0) tip(detailIndex)
     }
-    return {card,update}
+    return {card,update,syncCursor}
   }
 
   function display(value,plot) {
@@ -446,6 +459,11 @@ const mysqlMonitor = (() => {
 
     const keyOf = plot => plot.title+'\0'+plot.unit
     const actions = {
+      hover(ts, origin) {
+        for (const panel of panels.values()) {
+          if (panel.card !== origin) panel.syncCursor(ts)
+        }
+      },
       toggle(plot,index) {
         const key = seriesId(plot,plot.series[index].label)
         if (hidden.has(key)) hidden.delete(key)
