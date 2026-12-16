@@ -61,3 +61,30 @@
 .slow-kv b { font-weight: 600; font-variant-numeric: tabular-nums; }
 .slow-pager { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 10px 18px; border-top: 1px solid var(--line); font-size: 12.5px; color: var(--muted); }
 .slow-pager .flex { align-items: center; }
+.slow-opt-cell { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; white-space: nowrap; }
+.slow-opt-dialog {
+  width: min(860px, 92vw); max-height: 86vh; padding: 0; border: 1px solid var(--line);
+  border-radius: 12px; background: var(--surface); color: inherit; box-shadow: 0 20px 50px rgba(0,0,0,.25);
+}
+.slow-opt-dialog::backdrop { background: rgba(15, 23, 42, .45); }
+.slow-opt-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 14px 18px; border-bottom: 1px solid var(--line); position: sticky; top: 0; background: var(--surface); z-index: 2;
+}
+.slow-opt-head h3 { margin: 0; font-size: 16px; }
+.slow-opt-body { padding: 16px 18px; overflow-y: auto; max-height: calc(86vh - 60px); display: flex; flex-direction: column; gap: 16px; }
+.slow-opt-sec h4 { margin: 0 0 8px; font-size: 13.5px; color: var(--muted); font-weight: 600; }
+.slow-opt-sec-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+.slow-opt-sec-head h4 { margin: 0; }
+.slow-opt-code {
+  margin: 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px;
+  background: var(--bg); font-size: 12.5px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.slow-opt-metrics { display: flex; flex-wrap: wrap; gap: 8px 18px; margin-top: 8px; font-size: 12.5px; color: var(--muted); }
+.slow-opt-metrics b { color: var(--ink); font-variant-numeric: tabular-nums; }
+.slow-finding {
+  padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; margin-bottom: 8px; background: var(--bg); font-size: 13px;
+}
+.slow-finding:last-child { margin-bottom: 0; }
+.slow-finding-head { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; font-size: 12px; }
+.slow-finding p { margin: 4px 0 0; line-height: 1.5; }

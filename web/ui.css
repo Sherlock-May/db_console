@@ -462,6 +462,14 @@ td { font-size: 13px; }
   padding: 5px 10px; border-radius: 6px; background: var(--ink); color: var(--surface); font-size: 12px;
   font-weight: 400; white-space: nowrap; pointer-events: none; z-index: 30; box-shadow: 0 4px 12px rgba(0,0,0,.18);
 }
+.space-fold { padding: 0; overflow: hidden; }
+.space-fold-head { list-style: none; cursor: pointer; user-select: none; margin: 0; padding: 14px 18px; }
+.space-fold-head::-webkit-details-marker { display: none; }
+.space-fold-head:hover { background: var(--accent-soft); }
+.space-fold-body { padding: 0 18px 16px; border-top: 1px solid var(--line); }
+.space-fold-body .scroll { margin-top: 10px; }
+.space-fold-arrow::before { content: "▸"; display: inline-block; color: var(--muted); font-size: 14px; transition: transform .15s ease; }
+.space-fold[open] .space-fold-arrow::before { transform: rotate(90deg); }
 
 /* Meters */
 .meter { display: flex; align-items: center; gap: 8px; }

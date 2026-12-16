@@ -195,3 +195,35 @@ func TestSlowMySQLIntegration(t *testing.T) {
 		}
 	}
 }
+
+func TestSeekSlowWindow(t *testing.T) {
+	f, err := os.CreateTemp(t.TempDir(), "slow-*.log")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	base := int64(1700000000)
+	// Write ~2 MiB of synthetic slow log spanning 20,000 seconds.
+	for i := int64(0); i < 20000; i += 2 {
+		ts := base + i
+		fmt.Fprintf(f, "# Time: %s\n# User@Host: app[app] @ [10.0.0.1]\n# Query_time: 1.500000  Lock_time: 0.000100 Rows_sent: 1  Rows_examined: 100\nSET timestamp=%d;\nSELECT * FROM t WHERE id=%d;\n",
+			time.Unix(ts, 0).UTC().Format(time.RFC3339Nano), ts, i)
+	}
+	info, err := f.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	targetStart, targetEnd := base+10000, base+10020
+	offset, ok := seekSlowWindow(f, info.Size(), targetStart, time.UTC)
+	if !ok || offset <= 0 {
+		t.Fatalf("expected positive seek offset, got offset=%d ok=%v", offset, ok)
+	}
+	sample := logSample{source: "FILE"}
+	used := scanSlowFile(context.Background(), f, false, 1<<20, slowJob{Start: targetStart, End: targetEnd}, time.UTC, &sample)
+	if len(sample.rows) != 11 {
+		t.Fatalf("expected 11 rows in [%d,%d], got %d (used=%d bytes)", targetStart, targetEnd, len(sample.rows), used)
+	}
+	if used >= 200<<10 {
+		t.Fatalf("expected early stop after job.End+300, but read %d bytes", used)
+	}
+}

@@ -204,7 +204,12 @@ func slowVariables(ctx context.Context, db *sql.DB) (map[string]string, error) {
 	defer cancel()
 	rows, err := db.QueryContext(ctx, `SHOW GLOBAL VARIABLES WHERE Variable_name IN
 	  ('slow_query_log','slow_query_log_file','long_query_time','log_output','min_examined_row_limit',
-	   'log_timestamps','datadir','sql_mode','version','hostname','port','server_uuid','server_id','socket','version_compile_machine','character_set_server','collation_server','innodb_buffer_pool_size','innodb_flush_log_at_trx_commit','sync_binlog','max_connections','binlog_format','log_bin','read_only','super_read_only','innodb_lock_wait_timeout','performance_schema','gtid_mode','log_bin_basename')`)
+	   'log_timestamps','datadir','sql_mode','version','hostname','port','server_uuid','server_id','socket',
+	   'version_compile_machine','character_set_server','collation_server','innodb_buffer_pool_size',
+	   'innodb_flush_log_at_trx_commit','sync_binlog','max_connections','binlog_format','binlog_row_image',
+	   'log_bin','read_only','super_read_only','innodb_lock_wait_timeout','performance_schema','gtid_mode',
+	   'log_bin_basename','innodb_file_per_table','transaction_isolation','tx_isolation','wait_timeout',
+	   'max_allowed_packet','innodb_buffer_pool_instances')`)
 	if err != nil {
 		return nil, err
 	}
@@ -251,8 +256,8 @@ func analyzeSlow(ctx context.Context, config string, job slowJob, progress func(
 	if job.Kind == "status" || enabled != "on" {
 		return result
 	}
-	if job.Kind != "start" || job.Start < time.Now().Unix()-7*86400-120 || job.End > time.Now().Unix()+120 ||
-		job.End <= job.Start || job.End-job.Start > 7*86400 {
+	if job.Kind != "start" || job.Start < time.Now().Unix()-3*86400-3600 || job.End > time.Now().Unix()+3600 ||
+		job.End <= job.Start || job.End-job.Start > 3*86400 {
 		return object{"error": "无效的慢日志分析时段。"}
 	}
 	progress("source")

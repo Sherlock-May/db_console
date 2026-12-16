@@ -162,6 +162,86 @@ func readSlowFiles(ctx context.Context, vars map[string]string, job slowJob) (lo
 	return result, nil
 }
 
+func probeLogTime(file *os.File, offset int64, loc *time.Location) (int64, bool) {
+	if _, err := file.Seek(offset, io.SeekStart); err != nil {
+		return 0, false
+	}
+	reader := bufio.NewReaderSize(file, 64<<10)
+	var read int64
+	if offset > 0 {
+		// Discard the partial line at offset.
+		for {
+			chunk, isPrefix, err := reader.ReadLine()
+			read += int64(len(chunk)) + 1
+			if err != nil {
+				return 0, false
+			}
+			if !isPrefix || read > 4<<20 {
+				break
+			}
+		}
+	}
+	for read < 4<<20 {
+		chunk, isPrefix, err := reader.ReadLine()
+		read += int64(len(chunk)) + 1
+		if err != nil && len(chunk) == 0 {
+			return 0, false
+		}
+		if isPrefix {
+			for isPrefix && read < 4<<20 {
+				var more []byte
+				more, isPrefix, err = reader.ReadLine()
+				read += int64(len(more))
+				if err != nil {
+					return 0, false
+				}
+			}
+			continue
+		}
+		line := string(chunk)
+		if strings.HasPrefix(line, "# Time:") {
+			if ts := logTime(strings.TrimPrefix(line, "# Time:"), loc); ts > 0 {
+				return ts, true
+			}
+		} else if m := slowTimestamp.FindStringSubmatch(line); m != nil {
+			if ts, err := strconv.ParseInt(m[1], 10, 64); err == nil && ts > 0 {
+				return ts, true
+			}
+		}
+	}
+	return 0, false
+}
+
+func seekSlowWindow(file *os.File, size, targetStart int64, loc *time.Location) (int64, bool) {
+	if size <= 0 || targetStart <= 0 {
+		return 0, false
+	}
+	lo, hi, found := int64(0), size, false
+	for step := 0; step < 24 && hi-lo > 4096; step++ {
+		mid := lo + (hi-lo)/2
+		ts, ok := probeLogTime(file, mid, loc)
+		if !ok {
+			hi = mid
+			continue
+		}
+		found = true
+		if ts < targetStart {
+			lo = mid
+		} else {
+			hi = mid
+		}
+	}
+	if !found {
+		return 0, false
+	}
+	if lo > 8192 {
+		lo -= 8192
+	} else {
+		lo = 0
+	}
+	return lo, true
+}
+
 func scanSlowFile(ctx context.Context, file *os.File, zipped bool, budget int64, job slowJob, loc *time.Location, sample *logSample) int64 {
 	var reader io.Reader = file
 	if zipped {
@@ -172,12 +252,29 @@ func scanSlowFile(ctx context.Context, file *os.File, zipped bool, budget int64,
 		}
 		defer archive.Close()
 		reader = archive
-	} else if info, err := file.Stat(); err == nil && info.Size() > budget {
-		if _, err := file.Seek(info.Size()-budget, io.SeekStart); err != nil {
-			sample.limited("无法定位大日志文件，已跳过。")
-			return 0
+	} else if info, err := file.Stat(); err == nil && info.Size() > 0 {
+		if info.Size() > 1<<20 && job.Start > 0 {
+			if offset, ok := seekSlowWindow(file, info.Size(), job.Start, loc); ok {
+				if _, err := file.Seek(offset, io.SeekStart); err != nil {
+					sample.limited("无法定位大日志文件，已跳过。")
+					return 0
+				}
+			} else if info.Size() > budget {
+				if _, err := file.Seek(info.Size()-budget, io.SeekStart); err != nil {
+					sample.limited("无法定位大日志文件，已跳过。")
+					return 0
+				}
+				sample.limited("文件超过读取上限，只检查了最新的部分字节。")
+			} else {
+				_, _ = file.Seek(0, io.SeekStart)
+			}
+		} else if info.Size() > budget {
+			if _, err := file.Seek(info.Size()-budget, io.SeekStart); err != nil {
+				sample.limited("无法定位大日志文件，已跳过。")
+				return 0
+			}
+			sample.limited("文件超过读取上限，只检查了最新的部分字节。")
 		}
-		sample.limited("文件超过读取上限，只检查了最新的部分字节。")
 	}
 	limited := &io.LimitedReader{R: reader, N: budget}
 	recordFile(ctx, limited, job, loc, sample)
@@ -205,8 +302,7 @@ func logTime(value string, loc *time.Location) int64 {
 }
 
 func recordFile(ctx context.Context, input io.Reader, job slowJob, loc *time.Location, result *logSample) {
-	scan := bufio.NewScanner(input)
-	scan.Buffer(make([]byte, 32<<10), 128<<10)
+	reader := bufio.NewReaderSize(input, 32<<10)
 	var sqlText bytes.Buffer
 	var record logRow
 	gotHeader, tooLong := false, false
@@ -235,16 +331,55 @@ func recordFile(ctx context.Context, input io.Reader, job slowJob, loc *time.Loc
 		gotHeader, tooLong = false, false
 		sqlText.Reset()
 	}
-	for scan.Scan() {
+	readLine := func() (string, bool, error) {
+		var buf bytes.Buffer
+		overflow := false
+		for {
+			chunk, isPrefix, err := reader.ReadLine()
+			if err != nil {
+				if err == io.EOF && buf.Len() > 0 {
+					return buf.String(), overflow, nil
+				}
+				return "", overflow, err
+			}
+			if !overflow {
+				if buf.Len()+len(chunk) > 128<<10 {
+					overflow = true
+				} else {
+					buf.Write(chunk)
+				}
+			}
+			if !isPrefix {
+				return buf.String(), overflow, nil
+			}
+		}
+	}
+	for {
 		if ctx.Err() != nil || len(result.rows) >= slowSampleCap {
 			result.limited("慢日志读取停止于任务时限或记录上限。")
 			return
 		}
-		line := scan.Text()
+		line, overflow, err := readLine()
+		if err != nil {
+			if err != io.EOF {
+				result.limited("部分日志记录过长或文件读取中断。")
+				return
+			}
+			break
+		}
+		if overflow {
+			if gotHeader {
+				tooLong = true
+			}
+			continue
+		}
 		switch {
 		case strings.HasPrefix(line, "# Time:"):
 			finish()
 			inheritedTime = logTime(strings.TrimPrefix(line, "# Time:"), loc)
+			if job.End > 0 && inheritedTime > job.End+300 {
+				return
+			}
 		case strings.HasPrefix(line, "# User@Host:"):
 			if gotHeader {
 				finish()
@@ -284,10 +419,6 @@ func recordFile(ctx context.Context, input io.Reader, job slowJob, loc *time.Loc
 				sqlText.WriteByte('\n')
 			}
 		}
-	}
-	if scan.Err() != nil {
-		result.limited("部分日志记录过长或文件读取中断。")
-		return
 	}
 	finish()
 }

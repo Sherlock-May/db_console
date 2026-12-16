@@ -346,11 +346,51 @@ func evaluatePlan(ctx context.Context, db *sql.DB, g *digestGroup, entry object,
 		add("写入范围待核验", "当前写入未能重建安全过滤条件。", "核对是否缺少 WHERE，预估写入范围，避免长事务。")
 	}
 	if sel != nil && sel.Where != nil {
+		seenFunc, seenWild, seenNeg, seenOr := false, false, false, false
 		p.Walk(func(node p.SQLNode) (bool, error) {
-			if f, ok := node.(*p.FuncExpr); ok && len(f.Exprs) > 0 {
-				if arg, ok := f.Exprs[0].(*p.AliasedExpr); ok {
-					if col, ok := arg.Expr.(*p.ColName); ok {
-						add("过滤列函数", f.Name.String()+"("+col.Name.String()+")", "核对列索引，优先将函数移至常量侧，日期条件可改为半开区间。")
+			switch n := node.(type) {
+			case *p.FuncExpr:
+				if !seenFunc && len(n.Exprs) > 0 {
+					if arg, ok := n.Exprs[0].(*p.AliasedExpr); ok {
+						if col, ok := arg.Expr.(*p.ColName); ok {
+							seenFunc = true
+							add("过滤列函数", n.Name.String()+"("+col.Name.String()+")", "核对列索引，优先将函数移至常量侧，日期条件可改为半开区间。")
+						}
+					}
+				}
+			case *p.ComparisonExpr:
+				op := strings.ToLower(n.Operator)
+				if !seenWild && (op == p.LikeStr || op == p.NotLikeStr) {
+					if val, ok := n.Right.(*p.SQLVal); ok && val.Type == p.StrVal {
+						s := string(val.Val)
+						if strings.HasPrefix(s, "%") || strings.HasPrefix(s, "_") {
+							seenWild = true
+							add("前导通配符", "LIKE 以通配符开头，无法利用 B-Tree 索引前缀。", "尽量改为前缀匹配 LIKE 'xxx%'，或评估全文索引 / 外部检索。")
+						}
+					}
+				}
+				if !seenNeg && (op == p.NotEqualStr || op == p.NotInStr || op == p.NotLikeStr) {
+					if col, ok := n.Left.(*p.ColName); ok {
+						seenNeg = true
+						add("否定条件过滤", fmt.Sprintf("%s %s 难以利用 B-Tree 等值查找。", col.Name.String(), strings.ToUpper(op)), "优先评估改写为正向条件、范围区间或 NOT EXISTS。")
+					}
+				}
+			case *p.OrExpr:
+				if !seenOr {
+					lc, rc := "", ""
+					if cmp, ok := n.Left.(*p.ComparisonExpr); ok {
+						if col, ok := cmp.Left.(*p.ColName); ok {
+							lc = col.Name.String()
+						}
+					}
+					if cmp, ok := n.Right.(*p.ComparisonExpr); ok {
+						if col, ok := cmp.Left.(*p.ColName); ok {
+							rc = col.Name.String()
+						}
+					}
+					if lc != "" && rc != "" && !strings.EqualFold(lc, rc) {
+						seenOr = true
+						add("跨列 OR 条件", fmt.Sprintf("%s OR %s 跨列连接易导致索引失效。", lc, rc), "如各自列有索引且选择性高，可评估改写为 UNION ALL。")
 					}
 				}
 			}
@@ -409,8 +449,12 @@ func evaluatePlan(ctx context.Context, db *sql.DB, g *digestGroup, entry object,
 	}
 	optimal := !sortUsed && !temp
 	ddls := []string{}
+	avgExamined := g.examined / float64(max(1, g.count))
+	noNewIndex := false
 	for _, row := range plan {
 		scan := row["type"] == "ALL" || row["type"] == "index"
+		filtered := number(row["filtered"])
+		poorIndex := !scan && !locked && avgExamined >= 1000 && ((filtered > 0 && filtered <= 20) || g.examined >= 20*max(1, g.sent))
 		if scan || row["key"] == nil {
 			optimal = false
 		}
@@ -421,10 +465,10 @@ func evaluatePlan(ctx context.Context, db *sql.DB, g *digestGroup, entry object,
 			if src.alias != row["table"] {
 				continue
 			}
-			if !c.star && row["key"] != nil && row["covering"] != true && len(src.columns) > 0 && len(src.columns) <= 3 && g.examined/float64(g.count) > 1000 {
+			if !c.star && row["key"] != nil && row["covering"] != true && len(src.columns) > 0 && len(src.columns) <= 3 && avgExamined > 1000 {
 				add("覆盖索引机会", fmt.Sprintf("%s 未显示覆盖访问，投影 %s", src.alias, strings.Join(src.columns, ", ")), "评估把所需窄列放到索引末尾，比较写入成本和回表收益。")
 			}
-			if locked || (!scan && !((sortUsed || temp) && len(c.sources) == 1)) {
+			if locked || (!scan && !poorIndex && !((sortUsed || temp) && len(c.sources) == 1)) {
 				continue
 			}
 			def := src.meta["definition"].(object)
@@ -443,21 +487,36 @@ func evaluatePlan(ctx context.Context, db *sql.DB, g *digestGroup, entry object,
 				continue
 			}
 			ddl, hint := indexCandidate(src.ref, src.meta, src.shape)
-			if ddl == "" || contains(ddls, ddl) {
+			if ddl == "" {
+				if poorIndex {
+					noNewIndex = true
+				}
 				continue
+			}
+			if contains(ddls, ddl) {
+				continue
+			}
+			if poorIndex {
+				optimal = false
 			}
 			ddls = append(ddls, ddl)
 			label := "索引候选"
 			if hint != "" {
 				label = "索引可扩展"
+			} else if poorIndex {
+				label = "低效索引 · 索引候选"
 			}
-			evidence := fmt.Sprintf("%s · 表估算 %.0f 行，访问类型 %v。", src.ref.Table, size, row["type"])
+			evidence := fmt.Sprintf("%s · 表估算 %.0f 行，当前命中 %v（%v），过滤率 %.2f%%，平均实扫 %.0f 行。", src.ref.Table, size, row["key"], row["type"], filtered, avgExamined)
 			for _, f := range fields {
 				if cardinality[f] > 0 {
 					evidence += fmt.Sprintf(" %s 首列基数 %.0f。", f, cardinality[f])
 				}
 			}
-			add(label, evidence, "等值和连接列优先，再考虑范围或排序列。"+hint+"先在测试库对比计划、写入开销和磁盘成本。")
+			advice := "等值和连接列优先，再考虑范围或排序列。" + hint + "先在测试库对比计划、写入开销和磁盘成本，上线建议使用 ALGORITHM=INPLACE, LOCK=NONE。"
+			if poorIndex {
+				advice = "当前命中索引过滤率过低（常见于 ORDER BY 主键 LIMIT 误选主键扫描）。" + advice + " 若优化器仍偏执选主键，可配合 FORCE INDEX 验证效果。"
+			}
+			add(label, evidence, advice)
 		}
 	}
 	if len(ddls) > 0 {
@@ -466,8 +525,10 @@ func evaluatePlan(ctx context.Context, db *sql.DB, g *digestGroup, entry object,
 	if optimal {
 		if locked {
 			add("已走索引但锁等待", "计划已命中索引且锁耗时占比较高。", "优先检查阻塞链和长事务。")
-		} else if g.examined/float64(g.count) >= 1000 {
-			add("已走索引仍扫行多", "无全表扫描，但实际平均扫描超过千行。", "收窄过滤范围，核对回表成本。")
+		} else if noNewIndex {
+			add("现有索引已覆盖条件", fmt.Sprintf("表上已存在覆盖当前 WHERE 条件的索引，暂无新增索引空间（平均实扫 %.0f 行）。", avgExamined), "建议从 SQL 或业务侧收窄过滤条件、缩小时间跨度、避免大范围扫描或拆分查询。")
+		} else if avgExamined >= 1000 {
+			add("已走索引仍扫行多", "无全表扫描，但实际平均扫描超过千行。", "核对表上现有索引是否覆盖 WHERE 条件，或从业务侧收窄过滤范围。")
 		} else {
 			add("索引较优", "各访问节点均使用索引，无全表扫描、额外排序或临时表。", "当前索引已较优，无需盲目加索引。核对同期缓冲池命中率、磁盘延迟和返回数据量。")
 		}

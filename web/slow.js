@@ -2,7 +2,7 @@
   const date = unix => new Date(unix*1000).toLocaleString('zh-CN',{hour12:false})
   const num = value => typeof value==='number' && Number.isFinite(value) ?
     (value!==0 && Math.abs(value)<.001 ? value.toPrecision(2) : value.toLocaleString('zh-CN',{maximumFractionDigits:3})) : '—'
-  const presets = [[900,'15分'],[3600,'1小时'],[21600,'6小时'],[86400,'24小时'],[604800,'7天']]
+  const presets = [[900,'15分'],[3600,'1小时'],[21600,'6小时'],[86400,'24小时'],[259200,'3天']]
   const sorts = {
     detail: [['time','执行时间'],['query','执行时长'],['lock','锁等待时长'],['examined','解析行数'],['sent','返回行数']],
     stats: [['total','总执行时长'],['count','执行次数'],['max','最长执行时长'],['avg','平均执行时长'],['lock','总锁等待时长'],['examined','解析行数']]
@@ -65,7 +65,7 @@
 
     function syncBounds() {
       const now = Math.floor(Date.now()/1000)
-      const minVal = timeInput(now - 604800), maxVal = timeInput(now)
+      const minVal = timeInput(now - 259200), maxVal = timeInput(now)
       q('#slow-from').min = q('#slow-to').min = minVal
       q('#slow-from').max = q('#slow-to').max = maxVal
       return now
@@ -128,7 +128,13 @@
     function paint() {
       const report = c.report
       const holder = q('#slow-table'), pager = q('.slow-pager')
-      if (!report) { holder.innerHTML = '<p class="empty">选择最近 7 天内的时间范围后，点击「查询」获取慢日志。</p>'; pager.hidden = true; return }
+      if (!report || report.error) { holder.innerHTML = report?.error ? '' : '<p class="empty">选择最近 3 天内的时间范围后，点击「查询」获取慢日志。</p>'; pager.hidden = true; return }
+      if (report.config?.enabled === 'off') {
+        holder.innerHTML = '<p class="empty">当前实例未启用慢日志，无法查询。可点击上方「复制开启 SQL」在 MySQL 中开启。</p>'; pager.hidden = true; return
+      }
+      if (report.config?.enabled === 'unknown') {
+        holder.innerHTML = '<p class="empty">无法确认该实例慢日志配置状态，请先点击「检测配置」。</p>'; pager.hidden = true; return
+      }
       if (c.tab === 'detail' && !report.detail) {
         holder.innerHTML = '<p class="empty">该实例 Agent 版本较旧，未返回慢日志明细。请升级 Agent 后重新查询。</p>'; pager.hidden = true; return
       }
@@ -138,15 +144,23 @@
       const slice = c.view.slice(c.page*c.size, c.page*c.size+c.size)
       const cell = (text, i) => '<code class="slow-sqlcell" data-i="'+i+'" title="点击展开 / 收起">'+esc(text)+'</code>'+
         '<button type="button" class="slow-copy" data-slow="copy" data-i="'+i+'">复制</button>'
+      const optCell = (g, i) => {
+        const fs = g.findings || []
+        const main = fs.find(f => f.code.includes('索引候选') || f.code === '索引可扩展') || fs.find(f => f.code !== '证据不足') || fs[0]
+        const label = main ? main.code : '待诊断'
+        const tone = label === '索引较优' ? 'ok' : (g.ddl || g.priority === 'P0') ? 'warn' : (g.priority === 'P1' ? 'pause' : '')
+        return '<div class="slow-opt-cell">'+badge(esc(label), tone)+
+          '<button type="button" class="slow-copy" data-slow="opt" data-i="'+i+'">查看优化</button></div>'
+      }
       holder.innerHTML = !c.view.length ? '<p class="empty">当前时间范围内没有慢 SQL 记录。</p>' : c.tab === 'detail' ?
         table(['执行开始时间','SQL 明细','客户端 IP','数据库名','执行时长（秒）','锁等待时长（秒）','解析行数','返回行数'],
           slice.map((r,n) => [date(r[0]), cell(r[7], c.page*c.size+n), esc(r[6]||'—'), esc(r[5]||'—'), num(r[1]), num(r[2]), num(r[3]), num(r[4])])) :
-        table(['最近出现','数据库名','SQL 模板','执行详情','等锁详情','扫描行数','返回行数'],
+        table(['最近出现','数据库名','SQL 模板','执行详情','等锁详情','扫描 / 返回行数','优化建议'],
           slice.map((g,n) => [date(g.last), esc(g.schema||'—'), cell(g.sql, c.page*c.size+n),
-            kv([['总执行次数',num(g.count)],['总执行时长',num(g.total)],['最长执行时长',num(g.max)]]),
-            kv([['总锁等待时长',num(g.lock)],['最长锁等待时长',num(g.max_lock)]]),
-            kv([['解析行数总数',num(g.examined)],['最大解析行数',num(g.max_examined)]]),
-            kv([['返回行数总数',num(g.sent)],['最大返回行数',num(g.max_sent)]])]))
+            kv([['总执行次数',num(g.count)],['总执行时长',num(g.total)+'s'],['最长执行时长',num(g.max)+'s']]),
+            kv([['总锁等待',num(g.lock)+'s'],['最长锁等待',num(g.max_lock)+'s']]),
+            kv([['总扫描行数',num(g.examined)],['总返回行数',num(g.sent)]]),
+            optCell(g, c.page*c.size+n)]))
       pager.hidden = !c.view.length
       q('#slow-total').textContent = '共 '+c.view.length+' 条'
       q('#slow-page').textContent = (c.page+1)+' / '+pages
@@ -208,8 +222,8 @@
           request.start = Math.floor(Date.parse(q('#slow-from').value)/1000)
           request.end = Math.floor(Date.parse(q('#slow-to').value)/1000)
           if (!Number.isFinite(request.start) || !Number.isFinite(request.end) || request.end <= request.start ||
-              request.start < now - 604800 - 60 || request.end > now + 60) {
-            notice('请选择最近 7 天内的有效起止时间。', 'error')
+              request.start < now - 259200 - 60 || request.end > now + 60) {
+            notice('请选择最近 3 天内的有效起止时间。', 'error')
             return
           }
         }
@@ -249,6 +263,77 @@
       catch { notice('剪贴板不可用，可手动选中文本复制。', 'error') }
     }
 
+    function openOptimize(g) {
+      const dialog = document.createElement('dialog')
+      dialog.className = 'slow-opt-dialog'
+      const prioTone = g.priority === 'P0' ? 'warn' : g.priority === 'P1' ? 'pause' : ''
+      const avgExam = g.count ? Math.round(g.examined / g.count) : 0
+      const avgSent = g.count ? Math.round(g.sent / g.count) : 0
+      const findingsHtml = (g.findings || []).map(f => {
+        const tone = f.code === '索引较优' ? 'ok' : f.code === '证据不足' ? '' : (f.code.includes('索引候选') || f.code === '索引可扩展' || f.code === '计划扫描' ? 'warn' : 'pause')
+        return '<div class="slow-finding"><div class="slow-finding-head">'+badge(esc(f.code), tone)+
+          (f.confidence ? '<span class="muted">'+esc(f.confidence)+'</span>' : '')+'</div>'+
+          '<p class="slow-finding-ev"><b>诊断依据：</b>'+esc(f.evidence||'—')+'</p>'+
+          '<p class="slow-finding-adv"><b>优化建议：</b>'+esc(f.advice||'—')+'</p></div>'
+      }).join('') || '<p class="empty">暂无诊断结论。</p>'
+      const ddlHtml = g.ddl ? '<div class="slow-opt-sec"><div class="slow-opt-sec-head"><h4>候选索引 DDL</h4>'+
+        '<button type="button" class="button" data-opt="copy-ddl">复制 DDL</button></div>'+
+        '<pre class="slow-opt-code">'+esc(g.ddl)+'</pre>'+
+        '<p class="muted" style="margin:6px 0 0;font-size:12px">建议先在测试库对比 EXPLAIN 执行计划、写入开销和磁盘空间后再上线。</p></div>' : ''
+      const planHtml = (g.plan || []).length ? table(
+        ['表 / 别名','访问类型','命中索引','Key Len','预估扫描行','过滤率','覆盖索引'],
+        g.plan.map(p => [
+          esc(p.table),
+          (p.type === 'ALL' || p.type === 'index') ? badge(esc(p.type), 'warn') : badge(esc(p.type||'—'), 'ok'),
+          esc(p.key || '未命中'),
+          esc(p.key_len ?? '—'),
+          num(Number(p.rows)),
+          p.filtered != null ? esc(p.filtered)+'%' : '—',
+          p.covering ? badge('是', 'ok') : '否'
+        ])
+      ) : ''
+      const idxRows = []
+      for (const m of (g.metadata || [])) {
+        const tbl = m.definition?.table_name || m.alias || ''
+        const map = new Map()
+        for (const ix of (m.indexes || [])) {
+          const k = ix.index_name || ''
+          if (!map.has(k)) map.set(k, {cols: [], unique: ix.non_unique === '0' || ix.non_unique === 0, card: ix.cardinality})
+          map.get(k).cols.push(ix.column_name + (ix.sub_part ? '('+ix.sub_part+')' : ''))
+        }
+        for (const [k, v] of map) idxRows.push([esc(tbl), esc(k), v.unique ? badge('唯一','blue') : '普通', '<code>'+esc(v.cols.join(', '))+'</code>', num(Number(v.card))])
+      }
+      const idxHtml = idxRows.length ? '<div class="slow-opt-sec"><h4>表上现有索引</h4>'+
+        table(['表名','索引名','类型','索引列顺序','首列基数'], idxRows)+'</div>' : ''
+      dialog.innerHTML = '<div class="slow-opt-head"><div class="flex"><h3>慢查询优化诊断</h3>'+
+        (g.schema ? '<span class="muted">库：'+esc(g.schema)+'</span>' : '')+
+        '</div><button type="button" class="button" data-opt="close">关闭</button></div>'+
+        '<div class="slow-opt-body">'+
+          '<div class="slow-opt-sec"><div class="slow-opt-sec-head"><h4>SQL 模板</h4><button type="button" class="button" data-opt="copy-sql">复制 SQL</button></div>'+
+          '<pre class="slow-opt-code">'+esc(g.sql)+'</pre>'+
+          '<div class="slow-opt-metrics">'+
+            '<span>执行次数 <b>'+num(g.count)+'</b></span><span>总耗时 <b>'+num(g.total)+'s</b></span>'+
+            '<span>最长耗时 <b>'+num(g.max)+'s</b></span><span>总等锁 <b>'+num(g.lock)+'s</b></span>'+
+            '<span>平均扫描 <b>'+num(avgExam)+'</b> 行</span><span>平均返回 <b>'+num(avgSent)+'</b> 行</span>'+
+          '</div></div>'+
+          '<div class="slow-opt-sec"><h4>诊断发现与优化建议</h4>'+findingsHtml+'</div>'+
+          ddlHtml+
+          '<div class="slow-opt-sec"><h4>EXPLAIN 执行计划</h4>'+planHtml+
+          (g.plan_note ? '<p class="muted" style="margin:8px 0 0;font-size:12px">'+esc(g.plan_note)+'</p>' : '')+'</div>'+
+          idxHtml+
+        '</div>'
+      dialog.onclick = async e => {
+        if (e.target === dialog) { dialog.close(); return }
+        const act = e.target.closest('[data-opt]')?.dataset.opt
+        if (act === 'close') dialog.close()
+        else if (act === 'copy-ddl' && g.ddl) { await copy(g.ddl); e.target.textContent = '已复制' }
+        else if (act === 'copy-sql') { await copy(g.sql); e.target.textContent = '已复制' }
+      }
+      dialog.onclose = () => dialog.remove()
+      document.body.append(dialog)
+      dialog.showModal()
+    }
+
     root.onsubmit = event => { if (event.target.id === 'slow-form') { event.preventDefault(); submit('start') } }
     root.oninput = event => {
       if (event.target.id === 'slow-from' || event.target.id === 'slow-to') applyPreset(0)
@@ -281,6 +366,9 @@
       else if (action === 'copy') {
         const row = c.view[Number(event.target.closest('[data-i]').dataset.i)]
         if (row) copy(c.tab === 'detail' ? row[7] : row.sql)
+      } else if (action === 'opt') {
+        const row = c.view[Number(event.target.closest('[data-i]').dataset.i)]
+        if (row) openOptimize(row)
       } else if (action === 'cancel' && c.job) {
         try { const job = await api(null, {action:'cancel', id:c.job.id}); if (alive()) track(job) }
         catch (error) { if (alive()) notice(error.message, 'error') }

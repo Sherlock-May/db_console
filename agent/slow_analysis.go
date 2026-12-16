@@ -16,8 +16,7 @@ import (
 	"github.com/xwb1989/sqlparser"
 )
 
-// EXPLAIN / index advice is parked until the detail and statistics views settle.
-const slowOptimize = false
+const slowOptimize = true
 
 const (
 	detailLimit = 2000
@@ -252,7 +251,7 @@ func aggregateSlow(ctx context.Context, db *sql.DB, vars map[string]string, job 
 			entry["share"] = g.total / total * 100
 		}
 		canExamine := (g.kind == "SELECT" || g.kind == "UPDATE" || g.kind == "DELETE") && !strings.HasPrefix(g.masked, "[")
-		examine := slowOptimize && canExamine && diagnosed < 20 && ctx.Err() == nil
+		examine := slowOptimize && db != nil && canExamine && diagnosed < 20 && ctx.Err() == nil
 		if examine {
 			diagnosed++
 		}
@@ -292,7 +291,7 @@ func aggregateSlow(ctx context.Context, db *sql.DB, vars map[string]string, job 
 type tableRef struct{ Schema, Table string }
 
 func rowsAsMaps(ctx context.Context, db *sql.DB, query string, args ...any) ([]object, error) {
-	local, cancel := context.WithTimeout(ctx, 2*time.Second)
+	local, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	rows, err := db.QueryContext(local, query, args...)
 	if err != nil {

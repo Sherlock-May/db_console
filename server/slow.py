@@ -76,9 +76,9 @@ def requested(db, request, now):
         raise SlowError("请先升级此主机的 Agent 至 2.0")
     start, end = request.get("start"), request.get("end")
     if action == "start":
-        if (type(start) is not int or type(end) is not int or not 0 < end - start <= 7 * 86400
-                or end > now + 60 or start < now - 7 * 86400 - 60):
-            raise SlowError("请选择最近 7 天内的有效起止时间。")
+        if (type(start) is not int or type(end) is not int or not 0 < end - start <= 3 * 86400
+                or end > now + 60 or start < now - 3 * 86400 - 60):
+            raise SlowError("请选择最近 3 天内的有效起止时间。")
     elif action == "status":
         start = end = None
         cached = db.execute("""SELECT id FROM slow_jobs WHERE host=? AND instance=? AND kind='status'

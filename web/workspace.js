@@ -50,7 +50,9 @@ const label=({h,i})=>i.meta.alias||h.hostname
 const join=values=>values.filter(Boolean).join(' · ')
 const block=(title,html)=>`<section class="panel"><div class="panel-head"><h2>${title}</h2></div>${html}</section>`
 const rowsTable=(names,rows)=>rows.length?'<div class="scroll">'+table(names,rows)+'</div>':'<p class="empty">暂无记录</p>'
-const kv=values=>'<dl class="kv">'+Object.entries(values).map(([k,v])=>`<div><dt>${esc(k)}</dt><dd>${esc(v||'—')}</dd></div>`).join('')+'</dl>'
+const kv=values=>'<dl class="kv">'+Object.entries(values).map(([k,v])=>v&&typeof v==='object'&&'rawLabel' in v
+  ? `<div><dt>${v.rawLabel}</dt><dd>${esc(v.val||'—')}</dd></div>`
+  : `<div><dt>${esc(k)}</dt><dd>${esc(v||'—')}</dd></div>`).join('')+'</dl>'
 const btn=(action,name,cls='')=>`<button class="button ${cls}" data-act="${action}">${name}</button>`
 const nodeLink=(r,tab='overview')=>'#instance/'+r.i.uid+'/'+tab
 const toast=document.createElement('div')
@@ -188,6 +190,10 @@ function basic(r,v={},errors){
   const bp=Number(v.innodb_buffer_pool_size||i.buffer_pool_size)
   const gtid=v.gtid_mode||i.gtid_mode
   const gtidText=gtid?((gtid==='ON'||gtid==='ON_PERMISSIVE')?'已开启 ('+gtid+')':'未开启 ('+gtid+')'):'—'
+  const slowOn=v.slow_query_log||i.slow_query_log
+  const slowTag=slowOn?((String(slowOn).toUpperCase()==='ON'||String(slowOn)==='1')
+    ?' <span style="color:var(--green);font-weight:600">(ON)</span>'
+    :' <span style="color:var(--red);font-weight:600">(OFF)</span>'):''
   const slowFile=v.slow_query_log_file||i.slow_query_log_file
   const slowTime=v.long_query_time||i.long_query_time
   const infoHead=`<div class="panel-head"><h2>实例信息</h2><span class="muted">最近上报 ${esc(stamp(h.seen))}</span></div>`
@@ -200,34 +206,80 @@ function basic(r,v={},errors){
     'Buffer Pool':bp>0?size(bp):'—',
     '连接数':(i.status?.Threads_connected??'—')+' / '+(i.max_connections??'—'),
     '数据目录':v.datadir||i.datadir,
-    '慢日志路径':slowFile,
+    '慢日志':{rawLabel:'慢日志'+slowTag,val:slowFile},
     '慢日志阈值':slowTime?Number(slowTime)+' 秒':'—',
     'GTID 模式':gtidText,
     '默认字符集':v.character_set_server||i.charset
   })}</section>`+topology(r,errors)
 }
-function parameters(r,v){
+function parameters(r,v,onlyRisk=false){
   const pool=Number(v.innodb_buffer_pool_size),ram=r.h.memory?.total
   const replica=['从库','级联中继'].includes(r.role)
+  const iso=v.transaction_isolation||v.tx_isolation
+  const packet=Number(v.max_allowed_packet)
   const rules=[
-    ['innodb_buffer_pool_size',ram?pool>ram*.8||r.h.instances.length>1:null,'单实例超过物理内存 80% 或多实例共享时，核对总分配和系统预留'],
-    ['innodb_flush_log_at_trx_commit',v.innodb_flush_log_at_trx_commit!=='1','生产通常取 1，其他值需要评估崩溃丢事务风险'],
-    ['sync_binlog',v.sync_binlog!=='1','启用 binlog 时建议 1，评估持久性与 I/O 成本'],
-    ['max_connections',r.i.status?.Threads_connected>=Number(v.max_connections)*.8,'使用率超过 80% 时复核连接池和内存预算'],
-    ['long_query_time',Number(v.long_query_time)>2,'高于 2 秒可能遗漏短慢查询，结合业务目标调整'],
-    ['slow_query_log',v.slow_query_log!=='ON','关闭时无法采集新的慢日志'],
-    ['binlog_format',v.binlog_format!=='ROW','建议 ROW，结合复制及订阅要求核对'],
-    ['log_bin',v.log_bin!=='ON','关闭会影响复制和时间点恢复'],
-    ...['read_only','super_read_only'].map(k=>[k,replica&&v[k]!=='ON','从库建议开启，避免业务误写']),
-    ['innodb_lock_wait_timeout',Number(v.innodb_lock_wait_timeout)>50,'超过 50 秒时复核应用等待预算'],
-    ['performance_schema',v.performance_schema!=='ON','关闭时无法采集 MDL 锁与部分 8.0 锁等待信息'],
-    ['gtid_mode',v.gtid_mode!=='ON','高可用场景核对 GTID 切换要求']]
-  return block('生产参考基线 · 仅供复核',rowsTable(['参数','当前值','判断','参考依据与影响'],rules.map(([k,risk,note])=>[esc(k),esc(v[k]),v[k]==null||risk==null?'未知':risk?badge('需复核','pause'):badge('未见风险','ok'),note])))
+    ['innodb_buffer_pool_size',pool>0?size(pool):v.innodb_buffer_pool_size,ram?pool>ram*.8||r.h.instances.length>1:null,'单实例超过物理内存 80% 或多实例共享时，核对总分配和系统预留'],
+    ['innodb_file_per_table',v.innodb_file_per_table,v.innodb_file_per_table!=null?v.innodb_file_per_table!=='ON':null,'建议开启独立表空间，否则 DROP/OPTIMIZE 表无法向系统回收磁盘'],
+    ['innodb_flush_log_at_trx_commit',v.innodb_flush_log_at_trx_commit,v.innodb_flush_log_at_trx_commit!=='1','生产通常取 1，其他值需要评估崩溃丢事务风险'],
+    ['sync_binlog',v.sync_binlog,v.sync_binlog!=='1','启用 binlog 时建议 1，评估持久性与 I/O 成本'],
+    ['character_set_server',v.character_set_server,v.character_set_server!=null?!String(v.character_set_server).toLowerCase().startsWith('utf8mb4'):null,'建议 utf8mb4，避免 4 字节字符（如 Emoji）写入截断或报错'],
+    ['transaction_isolation',iso,iso!=null?false:null,'默认 REPEATABLE-READ（含间隙锁）；高并发写热点场景可评估 READ-COMMITTED'],
+    ['max_connections',v.max_connections,r.i.status?.Threads_connected>=Number(v.max_connections)*.8,'使用率超过 80% 时复核连接池和内存预算'],
+    ['wait_timeout',v.wait_timeout,v.wait_timeout!=null?Number(v.wait_timeout)>28800:null,'空闲连接超时过长易堆积僵尸连接，建议结合应用连接池控制在 600–28800 秒'],
+    ['max_allowed_packet',packet>0?size(packet):v.max_allowed_packet,packet>0?packet<16777216:null,'低于 16 MiB 时大批量写入或长 SQL/复制包可能触发 Packet too large'],
+    ['long_query_time',v.long_query_time,Number(v.long_query_time)>2,'高于 2 秒可能遗漏短慢查询，结合业务目标调整'],
+    ['slow_query_log',v.slow_query_log,v.slow_query_log!=='ON','关闭时无法采集新的慢日志'],
+    ['binlog_format',v.binlog_format,v.binlog_format!=='ROW','建议 ROW，结合复制及订阅要求核对'],
+    ['binlog_row_image',v.binlog_row_image,v.binlog_row_image!=null?v.binlog_row_image!=='FULL':null,'建议使用 FULL 以保证主从复制、闪回及增量订阅完整性'],
+    ['log_bin',v.log_bin,v.log_bin!=='ON','关闭会影响复制和时间点恢复'],
+    ...['read_only','super_read_only'].map(k=>[k,v[k],replica&&v[k]!=='ON','从库建议开启，避免业务误写']),
+    ['innodb_lock_wait_timeout',v.innodb_lock_wait_timeout,Number(v.innodb_lock_wait_timeout)>50,'超过 50 秒时复核应用等待预算'],
+    ['performance_schema',v.performance_schema,v.performance_schema!=='ON','关闭时无法采集 MDL 锁、未用索引审计与部分 8.0 锁等待信息'],
+    ['gtid_mode',v.gtid_mode,v.gtid_mode!=='ON','高可用场景核对 GTID 切换要求']]
+  const riskCount=rules.filter(([,val,risk])=>val!=null&&risk===true).length
+  const okCount=rules.filter(([,val,risk])=>val!=null&&risk===false).length
+  const shown=onlyRisk?rules.filter(([,val,risk])=>val!=null&&risk===true):rules
+  const head=`<div class="panel-head"><h2>生产参考基线 · 仅供复核</h2><div class="flex">${badge('正常 '+okCount,'ok')} ${riskCount?badge('需复核 '+riskCount,'pause'):''}<label><input id="params-only-risk" type="checkbox"${onlyRisk?' checked':''}> 只看需复核</label></div></div>`
+  return `<section class="panel">${head}${shown.length?rowsTable(['参数','当前值','判断','参考依据与影响'],shown.map(([k,val,risk,note])=>[esc(k),esc(val),val==null||risk==null?'未知':risk?badge('需复核','pause'):badge('未见风险','ok'),note])):'<p class="empty">当前未发现需复核的参数项。</p>'}</section>`
 }
 function space(data){
-  const schemas=data.schemas||[],total=schemas.reduce((n,s)=>n+ +s.data_bytes+ +s.index_bytes,0)
-  return block('可见库合计 '+size(total),rowsTable(['库名','表数','数据','索引','占比'],schemas.map(s=>[esc(s.table_schema),fmt(s.tables_count),size(s.data_bytes),size(s.index_bytes),meter(total?Math.round(1000*(+s.data_bytes+ +s.index_bytes)/total)/10:0,'容量占比')])))+
-    block('大表 Top 20 · 空闲空间可能由表空间共享',rowsTable(['库名','表名','引擎','估算行数','数据','索引','空闲参考','索引占比'],(data.tables||[]).map(t=>[esc(t.table_schema),esc(t.table_name),esc(t.engine),fmt(t.table_rows),size(t.data_length),size(t.index_length),size(t.data_free),pct(Math.round(100*t.index_length/Math.max(1,+t.index_length+ +t.data_length)))])))
+  const schemas=data.schemas||[],tables=data.tables||[],total=schemas.reduce((n,s)=>n+ +s.data_bytes+ +s.index_bytes,0)
+  const fold=(title,meta,body,open=false)=>`<details class="panel space-fold"${open?' open':''}><summary class="panel-head space-fold-head"><h2>${title}</h2><div class="flex">${meta}<span class="space-fold-arrow" aria-hidden="true"></span></div></summary><div class="space-fold-body">${body}</div></details>`
+  const fragCell=t=>{
+    const free=+t.data_free||0,tot=(+t.data_length||0)+(+t.index_length||0)+free
+    const rate=tot?Math.round(100*free/tot):0
+    return size(free)+(rate>=30&&free>=104857600?' '+badge('碎片 '+rate+'%','pause'):rate>0?' ('+rate+'%)':'')
+  }
+  const hasHealth=Array.isArray(data.no_pk)||Array.isArray(data.non_innodb)
+  const noPk=data.no_pk||[],nonInno=data.non_innodb||[],unused=data.unused_indexes||[]
+  const healthMeta=(noPk.length?badge('无主键表 '+noPk.length,'warn'):badge('无主键表 0','ok'))+' '+(nonInno.length?badge('非 InnoDB 表 '+nonInno.length,'pause'):badge('全部为 InnoDB','ok'))
+  const healthBlock=!hasHealth?'':fold(
+    '表结构健康体检 · 无主键表与非 InnoDB 表',
+    healthMeta,
+    (noPk.length?rowsTable(['问题类型','库名','表名','引擎','估算行数','表大小'],noPk.map(t=>[badge('无主键','warn','InnoDB 无主键易引发主从延迟与隐藏行锁竞争'),esc(t.table_schema),esc(t.table_name),esc(t.engine),fmt(t.table_rows),size(t.total_bytes)])):'')+
+    (nonInno.length?rowsTable(['问题类型','库名','表名','引擎','估算行数','表大小'],nonInno.map(t=>[badge('非 InnoDB','pause','不支持事务或表级锁，建议评估迁移至 InnoDB'),esc(t.table_schema),esc(t.table_name),esc(t.engine),fmt(t.table_rows),size(t.total_bytes)])):'')+
+    (!noPk.length&&!nonInno.length?'<p class="empty">所有业务表均具备主键且使用 InnoDB 引擎。</p>':'')
+  )
+  const unusedBlock=!Array.isArray(data.unused_indexes)?'':fold(
+    '未用二级索引 Top 30 · 启动至今读写均为 0（按表索引大小排序）',
+    unused.length?badge('闲置索引 '+unused.length,'pause'):badge('无闲置索引','ok'),
+    unused.length
+      ? '<p class="muted" style="margin:0 0 8px">以下索引自实例启动以来读写次数均为 0，清理前请核对是否为唯一约束或低频报表查询使用。</p>'+
+        rowsTable(['库名','表名','索引名','表估算行数','表数据大小','表索引总大小'],unused.map(u=>[esc(u.object_schema),esc(u.object_name),esc(u.index_name),fmt(u.table_rows),size(u.data_length),size(u.index_length)]))
+      : '<p class="empty">未发现完全未使用的闲置二级索引。</p>'
+  )
+  return fold(
+      '可见库合计 '+size(total),
+      `<span class="muted">${schemas.length} 个库</span>`,
+      rowsTable(['库名','表数','数据','索引','占比'],schemas.map(s=>[esc(s.table_schema),fmt(s.tables_count),size(s.data_bytes),size(s.index_bytes),meter(total?Math.round(1000*(+s.data_bytes+ +s.index_bytes)/total)/10:0,'容量占比')])),
+      true
+    )+
+    fold(
+      '大表 Top 20 · 空闲空间可能由表空间共享',
+      `<span class="muted">${tables.length} 张表</span>`,
+      rowsTable(['库名','表名','引擎','估算行数','数据','索引','空闲 / 碎片率','索引占比'],tables.map(t=>[esc(t.table_schema),esc(t.table_name),esc(t.engine),fmt(t.table_rows),size(t.data_length),size(t.index_length),fragCell(t),pct(Math.round(100*t.index_length/Math.max(1,+t.index_length+ +t.data_length)))]))
+    )+
+    healthBlock+unusedBlock
 }
 function sessionData(data,locks){
   const tx=data.transactions||[]
@@ -258,8 +310,12 @@ function inspectPage(r,tab){
     if(data)status.textContent='快照 '+stamp(data.captured)
     target.innerHTML=(data?.notes||[]).map(n=>`<p class="empty warn">${esc(n)}</p>`).join('')+
       (tab==='overview'?basic(view,data?.variables,data?.replica_errors):!data?'<p class="panel empty">暂无诊断快照。点击刷新诊断，由本机 Agent 执行只读查询。</p>':
-      tab==='params'?parameters(view,data.variables):tab==='space'?space(data):sessionData(data,tab==='locks'))
+      tab==='params'?parameters(view,data.variables,!!token.onlyRisk):tab==='space'?space(data):sessionData(data,tab==='locks'))
     if(!data)return
+    if(tab==='params'){
+      const box=byId('params-only-risk')
+      if(box)box.onchange=()=>{token.onlyRisk=box.checked;paint(data,prev)}
+    }
     if(tab==='sessions'){
       const draw=()=>{
         const q=byId('session-search').value.toLowerCase()
