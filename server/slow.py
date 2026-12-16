@@ -4,10 +4,9 @@ import secrets
 import time
 from contextlib import closing
 from assets import endpoint
-from evidence import correlate
 
 
-INSPECTIONS = ("overview", "space", "sessions", "locks", "digest")
+INSPECTIONS = ("overview", "space", "sessions", "locks")
 
 
 class SlowError(Exception):
@@ -132,17 +131,13 @@ def agent(db, body, now):
         result = body.get("result")
         if not isinstance(result, dict):
             raise SlowError("无效报告。")
-        if result.get("groups"):
-            target = db.execute("SELECT uid FROM job_targets WHERE id=?", (task,)).fetchone()
-            if target:
-                correlate(db, host, target[0], result)
         state = "failed" if result.get("error") else "done"
         db.execute("UPDATE slow_jobs SET state=?,stage=?,result=? WHERE id=? AND state='running'",
                    (state, "分析未完成" if state == "failed" else "已完成", json.dumps(result, allow_nan=False), task))
         if state == "done":
             db.execute("""DELETE FROM slow_jobs WHERE id IN
                 (SELECT older.id FROM job_targets older JOIN job_targets current ON current.uid=older.uid
-                 JOIN slow_jobs j ON j.id=older.id WHERE current.id=? AND j.state='done' AND j.kind IN ('sessions','locks','digest','space','overview')
+                 JOIN slow_jobs j ON j.id=older.id WHERE current.id=? AND j.state='done' AND j.kind IN ('sessions','locks','space','overview')
                  AND j.kind=(SELECT kind FROM slow_jobs WHERE id=?) ORDER BY j.created DESC LIMIT -1 OFFSET 2)""", (task,task))
     else:
         raise SlowError("无效操作。")
@@ -176,9 +171,4 @@ def handle(connect, query=None, request=None, reporter=False, audit=None):
                                  WHERE t.uid=? AND j.kind=? AND j.state='done'
                                  ORDER BY j.created DESC LIMIT 2""", (query.get("uid", [""])[0], kind))
             return {"snapshots": [public(db, row[0]) for row in rows]}
-        host = query.get("host", [""])[0]
-        instance = query.get("instance", [""])[0]
-        return {"jobs": [{"id": row[0], "start": row[1], "end": row[2], "state": row[3], "created": row[4]}
-                          for row in db.execute("""SELECT id,start,end,state,created FROM slow_jobs
-                                                   WHERE host=? AND instance=? AND kind='start' AND (id NOT IN (SELECT id FROM job_targets) OR id IN (SELECT id FROM job_targets WHERE uid=?)) ORDER BY created DESC LIMIT 12""",
-                                                (host, instance, query.get("uid", [""])[0]))]}
+        raise SlowError("缺少任务或快照参数。")

@@ -1,4 +1,5 @@
 """Lightweight MySQL CLI session over HTTP. No platform login; credentials stay in memory for 30m idle."""
+import hashlib
 import ipaddress
 import json
 import os
@@ -10,7 +11,23 @@ import time
 
 import pymysql
 
-from sqlpolicy import Denied, fingerprint
+
+class Denied(ValueError):
+    pass
+
+
+def fingerprint(sql):
+    return hashlib.sha256(sql.encode()).hexdigest()
+
+
+def setup(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS sql_audit(
+        id INTEGER PRIMARY KEY, created INTEGER, name TEXT, uid TEXT,
+        target TEXT, account TEXT, dbname TEXT, statement TEXT, digest TEXT,
+        state TEXT, elapsed INTEGER, affected INTEGER, detail TEXT)""")
+    db.execute("CREATE INDEX IF NOT EXISTS audit_uid ON sql_audit(uid,id)")
+    db.execute("UPDATE sql_audit SET state='结果未知' WHERE state='执行中'")
+    db.execute("INSERT OR IGNORE INTO schema_migrations VALUES(2)")
 
 links = {}
 guard = threading.Lock()

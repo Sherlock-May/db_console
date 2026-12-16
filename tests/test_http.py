@@ -61,7 +61,7 @@ class HttpIntegration(unittest.TestCase):
                 self.assertEqual(item["meta"]["business"], "CRM")
                 self.assertEqual(item["uid"], uid)
                 self.assertGreaterEqual(len(call(ui+"/api/hosts?id="+host)), 2)
-                for kind in ["overview", "space", "sessions", "locks", "digest"]:
+                for kind in ["overview", "space", "sessions", "locks"]:
                     job = call(ui+"/api/slow", {"action": kind, "host": host, "instance": "6606", "uid": uid})
                     claim = call(agent+"/api/slow/agent", {"host": host, "action": "poll"})["job"]
                     self.assertEqual(claim["uuid"], "verified")

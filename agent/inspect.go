@@ -207,26 +207,6 @@ func inspect(ctx context.Context, db *sql.DB, vars map[string]string, kind strin
 		} else {
 			notes = append(notes, "最近死锁不可读，需 PROCESS 权限。")
 		}
-	case "digest":
-		if vars["performance_schema"] != "ON" {
-			return object{"error": "performance_schema 未开启，未修改实例配置。"}
-		}
-		query("uptime", "SHOW GLOBAL STATUS LIKE 'Uptime'")
-		base := "SELECT /*+ MAX_EXECUTION_TIME(1800) */ SCHEMA_NAME,DIGEST,LEFT(DIGEST_TEXT,2048) statement_text,COUNT_STAR,SUM_TIMER_WAIT/1e12 total_s,MAX_TIMER_WAIT/1e12 max_s,SUM_LOCK_TIME/1e12 lock_s,SUM_ROWS_EXAMINED,SUM_ROWS_SENT,SUM_CREATED_TMP_TABLES,SUM_CREATED_TMP_DISK_TABLES,SUM_NO_INDEX_USED FROM performance_schema.events_statements_summary_by_digest WHERE DIGEST IS NOT NULL"
-		// Rank the complete digest summary by both latency and frequency.
-		leaders := query("digests", base+" ORDER BY SUM_TIMER_WAIT DESC LIMIT 150")
-		seen := map[string]bool{}
-		key := func(r object) string { return fmt.Sprint(r["schema_name"], "/", r["digest"]) }
-		for _, r := range leaders {
-			seen[key(r)] = true
-		}
-		for _, r := range query("frequent", base+" ORDER BY COUNT_STAR DESC LIMIT 150") {
-			if !seen[key(r)] {
-				leaders = append(leaders, r)
-			}
-		}
-		delete(out, "frequent")
-		out["digests"] = leaders
 	default:
 		return object{"error": "未知诊断类型"}
 	}

@@ -60,20 +60,9 @@ class Assets(unittest.TestCase):
     def test_snapshots_bounded(self):
         uid = self.uid(3306)
         for n in range(4):
-            req = {"action": "digest", "host": self.host, "instance": "3306", "uid": uid}
+            req = {"action": "space", "host": self.host, "instance": "3306", "uid": uid}
             job = slow.requested(self.db, req, 110+n)
             slow.agent(self.db, {"host": self.host, "action": "poll"}, 110+n)
             slow.agent(self.db, {"host": self.host, "action": "finish", "id": job["id"],
                                  "result": {"n": n}}, 110+n)
         self.assertEqual(self.db.execute("SELECT count(*) FROM slow_jobs").fetchone()[0], 2)
-
-    def test_monitor_evidence(self):
-        from evidence import counters
-        self.db.execute("CREATE TABLE samples (id TEXT, seen INTEGER, payload TEXT)")
-        uid = self.uid(3306)
-        for at in [60, 120]:
-            data = {"instances": [{"uid": uid, "status": {"Uptime": at,
-                    "Innodb_buffer_pool_reads": at, "Innodb_buffer_pool_read_requests": at*100}}]}
-            self.db.execute("INSERT INTO samples VALUES(?,?,?)", (self.host, at, json.dumps(data)))
-        self.assertEqual(counters(self.db, self.host, uid, 90)["hit"], 99)
-        self.assertIsNone(counters(self.db, self.host, "other", 90))

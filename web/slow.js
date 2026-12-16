@@ -266,7 +266,6 @@
     function openOptimize(g) {
       const dialog = document.createElement('dialog')
       dialog.className = 'slow-opt-dialog'
-      const prioTone = g.priority === 'P0' ? 'warn' : g.priority === 'P1' ? 'pause' : ''
       const avgExam = g.count ? Math.round(g.examined / g.count) : 0
       const avgSent = g.count ? Math.round(g.sent / g.count) : 0
       const findingsHtml = (g.findings || []).map(f => {

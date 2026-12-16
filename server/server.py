@@ -14,10 +14,9 @@ from urllib.parse import parse_qs, urlsplit
 from deploy import BUNDLE, REPORT_URL, DeployError, config, ssh_action
 import slow
 import assets
-import auth
 import terminal
 import pymysql
-from sqlpolicy import Denied
+from terminal import Denied
 
 
 TOKEN = os.environ["CMDB_TOKEN"].encode()
@@ -266,7 +265,7 @@ if __name__ == "__main__":
         db.execute("BEGIN IMMEDIATE")
         assets.setup(db)
         slow.setup(db)
-        auth.setup(db)
+        terminal.setup(db)
     Thread(target=terminal.cleanup, daemon=True).start()
     with ThreadingHTTPServer(("", 8080), Handler) as ui, ThreadingHTTPServer(("", 8081), Handler) as ingest:
         Thread(target=ingest.serve_forever, daemon=True).start()

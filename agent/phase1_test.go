@@ -47,7 +47,7 @@ func TestInspectFixture(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, kind := range []string{"overview", "space", "sessions", "locks", "digest"} {
+	for _, kind := range []string{"overview", "space", "sessions", "locks"} {
 		out := inspect(ctx, db, vars, kind)
 		if out["error"] != nil {
 			t.Fatal(kind, out["error"])
