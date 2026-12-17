@@ -77,3 +77,15 @@ class BackupTest(unittest.TestCase):
         self.assertEqual(ov["report"]["today_success"], 1)
         self.assertEqual(ov["report"]["success_rate_7d"], 100.0)
         self.assertEqual(ov["report"]["bytes_7d"], 1048576)
+
+    def test_summary_counts_all_runs_since_midnight(self):
+        midnight = (self.now + 28800) // 86400 * 86400 - 28800
+        self.db.executemany(
+            "INSERT INTO backup_runs VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            [(str(i), self.hid, self.uid, 'db-bk', 'manual', 'mysqldump', 'success',
+              '', 10, 1, midnight + i, midnight + i + 1, '', '') for i in range(-1, 205)])
+        data = backup.overview(self.db, midnight + 300)
+        self.assertEqual(len(data['runs']), 200)
+        self.assertEqual(data['report']['today_success'], 205)
+        self.assertEqual(data['report']['daily'][-2]['success'], 1)
+        self.assertEqual(data['report']['bytes_7d'], 2060)

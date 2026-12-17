@@ -285,36 +285,23 @@ def overview(db, now=None):
                 "last_success": last_ok_by_uid.get(uid),
             })
 
-    # 7-day report
-    today_str = time.strftime("%Y-%m-%d", time.localtime(now))
-    days = []
-    day_index = {}
-    for offset in range(6, -1, -1):
-        d = time.strftime("%Y-%m-%d", time.localtime(now - offset * 86400))
-        entry = {"day": d, "success": 0, "failed": 0, "bytes": 0}
-        days.append(entry)
-        day_index[d] = entry
-
-    today_ok = today_fail = ok_7d = fail_7d = total_bytes_7d = 0
-    for run in runs:
-        if run["started_at"] < now - 7 * 86400:
-            continue
-        d = time.strftime("%Y-%m-%d", time.localtime(run["started_at"]))
-        if run["status"] == "success":
-            ok_7d += 1
-            total_bytes_7d += run["file_size"]
-            if d == today_str:
-                today_ok += 1
-            if d in day_index:
-                day_index[d]["success"] += 1
-                day_index[d]["bytes"] += run["file_size"]
-        elif run["status"] == "failed":
-            fail_7d += 1
-            if d == today_str:
-                today_fail += 1
-            if d in day_index:
-                day_index[d]["failed"] += 1
-
+    # Calendar days in China Standard Time. Keep statistics independent of the log page limit.
+    offset = 8 * 3600
+    today = (now + offset) // 86400 * 86400 - offset
+    days = [{"day": time.strftime("%Y-%m-%d", time.gmtime(today + offset - n * 86400)),
+             "success": 0, "failed": 0, "bytes": 0} for n in range(6, -1, -1)]
+    start = today - 6 * 86400
+    for day, status, count, size in db.execute("""
+            SELECT (started_at - ?) / 86400 AS day, status, count(*), sum(file_size)
+            FROM backup_runs WHERE started_at >= ? AND started_at <= ?
+              AND status IN ('success', 'failed') GROUP BY day, status""", (start, start, now)):
+        days[day][status] = count
+        if status == "success":
+            days[day]["bytes"] = size
+    today_ok, today_fail = days[-1]["success"], days[-1]["failed"]
+    ok_7d = sum(d["success"] for d in days)
+    fail_7d = sum(d["failed"] for d in days)
+    total_bytes_7d = sum(d["bytes"] for d in days)
     enabled_cnt = sum(1 for it in items if (it["policy"] or {}).get("enabled"))
     total_7d = ok_7d + fail_7d
     success_rate = round(100.0 * ok_7d / total_7d, 1) if total_7d else None

@@ -7,7 +7,7 @@
     'FLUSH PRIVILEGES;'
   ].join('\n')
 
-  let tab = 'report', filterUid = '', filterStatus = '', filterTrigger = '', pollTimer = 0, lastData = null, rootEl = null
+  let tab = 'overview', todayOnly = false, filterUid = '', filterStatus = '', filterTrigger = '', pollTimer = 0, lastData = null, rootEl = null
 
   const fmtSize = n => {
     n = Number(n) || 0
@@ -211,17 +211,77 @@
     ${failed ? `<div class="bk-failure"><b>上次备份失败</b><span>${esc(failed.target)}　${esc(stamp(failed.started_at))}</span><span>${esc(failed.error||'未返回错误信息')}</span>${link('log',failed.id,'查看日志')}</div>` : ''}`
   }
 
+  function storageCards(instances) {
+    const shares = new Map()
+    const seen = new Map(hosts.map(h=>[h.id,h.seen]))
+    for (const it of instances) {
+      if (!it.online) continue
+      for (const m of it.nas_mounts || []) {
+        const key = m.device || it.host + ':' + m.path
+        const entry = shares.get(key) || {mount:m, seen:0, instances:new Map()}
+        if (seen.get(it.host) > entry.seen) {
+          entry.mount = m
+          entry.seen = seen.get(it.host)
+        }
+        entry.instances.set(it.uid,it.target)
+        shares.set(key,entry)
+      }
+    }
+    if (!shares.size) return '<p class="empty">在线主机尚未检测到可写 NAS 挂载点。</p>'
+    const cards = [...shares.values()].sort((a,b)=>b.mount.percent-a.mount.percent).map(({mount:m,instances})=>{
+      const usage = m.total>0 && Number.isFinite(m.used) ? Math.min(100,Math.max(0,Math.round(m.used/m.total*1000)/10)) : null
+      const tone = usage>=90?'red':usage>=75?'warn':'green'
+      const value = n => m.total>0 && Number.isFinite(n) ? fmtSize(n).replace(/(\.\d)0 /,'$1 ') : '—'
+      return `<article class="bk-storage" style="--usage:var(--${tone}-mark)">
+        <header><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="12" rx="2"/><path d="M7 11h.1m4 0h.1M12 15v5m-7 0h14"/></svg>
+          <b>${esc(nasAddress(m.device))}</b><span title="${esc([...instances.values()].join('\n'))}">${instances.size} 个实例</span></header>
+        <div class="bk-usage"><div><i style="width:${usage??0}%"></i></div><b>${pct(usage)}</b></div>
+        <dl>${[['总量',m.total],['已用',m.used],['可用',m.free]].map(([name,n])=>`<div><dt>${name}</dt><dd>${value(n)}</dd></div>`).join('')}</dl>
+      </article>`
+    })
+    return '<div class="bk-storage-grid">'+cards.join('')+'</div>'
+  }
+
+  function backupOverview(instances, runs, report, head) {
+    const success = report.today_success, failed = report.today_failed, done = success+failed
+    const active = runs.filter(pending).length
+    const rate = done ? Number((success/done*100).toFixed(2))+'%' : '—'
+    const running = new Set(fleet.filter(r=>online(r.h) && !r.i.error).map(r=>r.i.uid))
+    const stats = [
+      ['instances','数据库实例',instances.length,'运行中 '+instances.filter(it=>running.has(it.uid)).length,'M4 6v12a8 3 0 0 0 16 0V6M4 6a8 3 0 1 0 16 0a8 3 0 1 0-16 0M4 12a8 3 0 0 0 16 0'],
+      ['plans','备份计划',instances.filter(it=>it.policy).length,'已启用 '+report.enabled_plans,'M3 5h18v16H3zM7 3v4m10-4v4M3 10h18M8 15l3 3 5-5'],
+      ['logs','今日备份',success+' <small>/ '+done+'</small>','成功率 '+rate,'M5 3h10l4 4v14H5zM14 3v6h5M8 14l3 3 5-5'],
+      ['failed','今日失败',failed,failed?'查看失败记录':'暂无失败记录','M12 7v6m0 4h.01M21 12a9 9 0 1 1-18 0a9 9 0 1 1 18 0']
+    ]
+    const cards = stats.map(([key,name,value,note,path])=>
+      `<button class="bk-stat" data-summary="${key}"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="${path}"/></svg>
+        <span>${name}<strong>${value}</strong><span>${note}</span></span></button>`).join('')
+    const recent = runs.slice(0,8).map(r=>{
+      const kind = {mysqldump:'逻辑备份',xtrabackup:'物理备份'}[r.engine] || r.engine
+      const note = r.error || ({success:'执行成功',queued:'等待 Agent 接收',running:'正在备份',failed:'执行失败'})[r.status] || '查看详情'
+      return [`<b class="bk-path">${esc(r.target)}</b>`,badge(esc(kind),'blue'),esc(stamp(r.started_at)),
+        r.finished_at?fmtDur(r.duration):'—',r.file_size?fmtSize(r.file_size):'—',statusBadge(r.status),
+        `<button class="bk-link bk-note ${r.error?'bk-error':''}" data-bk-log="${esc(r.id)}" title="查看执行日志">${esc(note)}</button>`]
+    })
+    return `<div class="bk-stats">${cards}</div>
+      <section class="panel">${head('NAS 存储使用率','<button class="button" id="bk-refresh">刷新</button>')}${storageCards(instances)}</section>
+      <section class="panel bk-recent">${head('最近执行记录'+(active?'　'+badge(active+' 条进行中','blue'):''),link('all','logs','查看所有日志'))}
+        ${recent.length?rowsTable(['实例','类型','开始时间','耗时','大小','状态','详情'],recent):'<p class="empty">暂无执行记录，首次备份后将显示在这里。</p>'}</section>`
+  }
+
   function paint() {
     if (!rootEl || !lastData) return
     const {runs = [], report = {}} = lastData
     const instances = [...lastData.instances].sort((a,b)=>
       (b.last_run?.started_at||0)-(a.last_run?.started_at||0) ||
       Number(!!b.policy)-Number(!!a.policy) || a.target.localeCompare(b.target))
-    const tabs = [['report','备份报表'],['plans','备份计划'],['logs','备份日志']]
+    const tabs = [['overview','概览'],['report','备份报表'],['plans','备份计划'],['logs','备份日志']]
     const nav = tabs.map(([key,name])=>`<button class="tab" data-bk-tab="${key}" aria-pressed="${tab===key}">${name}</button>`).join('')
     const head = (title,actions='') => `<div class="panel-head"><h2>${title}</h2>${actions}</div>`
     let body
-    if (tab === 'report') {
+    if (tab === 'overview') {
+      body = backupOverview(instances,runs,report,head)
+    } else if (tab === 'report') {
       body = summary(report,instances) + '<section class="panel">' +
         head('实例备份状态',link('tab','plans','管理计划')) +
         rowsTable(['实例 / 地址','NAS 地址 / 挂载点','定时计划','最近一次成功','最近执行','操作'],instances.map(it=>[
@@ -239,14 +299,14 @@
             `<div class="bk-actions">${link('edit',it.uid,'配置计划')}<button class="button" data-bk-run="${esc(it.uid)}"${why?' disabled title="'+why+'"':''}>立即备份</button></div>`]
         })) + '</section>'
     } else {
-      const filtered = runs.filter(r => (!filterUid || r.uid === filterUid) &&
+      const filtered = runs.filter(r => (!todayOnly || new Date((r.started_at+28800)*1000).toISOString().slice(0,10)===report.daily.at(-1).day) && (!filterUid || r.uid === filterUid) &&
         (!filterStatus || r.status === filterStatus) && (!filterTrigger || r.trigger === filterTrigger))
       const select = (id, label, value, opts) => `<select id="bk-f-${id}" aria-label="${label}"><option value="">全部${label}</option>${opts.map(([k,v])=>`<option value="${esc(k)}"${value===k?' selected':''}>${esc(v)}</option>`).join('')}</select>`
       const targets = new Map([...runs,...instances].map(it=>[it.uid,it.target]))
       const bar = '<div class="flex">'+select('uid','实例',filterUid,[...targets])+
         select('status','状态',filterStatus,[['success','成功'],['failed','失败'],['running','执行中'],['queued','排队中']])+
         select('trigger','方式',filterTrigger,[['schedule','定时'],['manual','手动']])+'<button class="button" id="bk-clear">重置</button></div>'
-      body = '<section class="panel">' + head('执行记录（'+filtered.length+'）',bar) +
+      body = '<section class="panel">' + head((todayOnly?'今日执行记录（':'执行记录（')+filtered.length+'）',bar) +
         (filtered.length ? rowsTable(['目标实例','开始时间','触发方式','大小 / 耗时','状态','文件 / 说明','操作'],filtered.map(r=>[
           `<b class="bk-path">${esc(r.target)}</b>`,esc(stamp(r.started_at)),(r.trigger==='manual'?'手动':'定时')+sub(r.engine),
           (r.file_size ? fmtSize(r.file_size) : '—') + sub(r.finished_at ? fmtDur(r.duration) : '—'),statusBadge(r.status),
@@ -256,11 +316,29 @@
     }
 
     rootEl.innerHTML = `<div class="pagehead"><h1>备份管理</h1><button class="button" id="bk-show-sql">备份账号 SQL</button></div>
-      <div class="tabs">${nav}</div>${body}${runs.length>=200?'<p class="muted">统计和日志基于最近 200 条记录。</p>':''}`
+      <div class="tabs">${nav}</div>${body}${runs.length>=200?'<p class="muted">日志列表仅展示最近 200 条记录。</p>':''}`
+    const refresh = rootEl.querySelector('#bk-refresh')
+    if (refresh) refresh.onclick = async () => {
+      refresh.disabled = true
+      refresh.textContent = '刷新中…'
+      await load()
+      refresh.disabled = false
+      refresh.textContent = '刷新'
+    }
+    rootEl.querySelectorAll('[data-summary],[data-bk-all]').forEach(button=>button.onclick=()=>{
+      const key = button.dataset.summary
+      if (key==='instances') { location.hash='instances'; return }
+      tab = key==='plans'?'plans':'logs'
+      filterUid = filterTrigger = ''
+      filterStatus = key==='failed'?'failed':''
+      todayOnly = key==='logs' || key==='failed'
+      paint()
+    })
     const failures = rootEl.querySelector('[data-bk-failures]')
     if (failures) failures.title = '查看所有失败记录'
     failures?.addEventListener('click',()=>{
       filterUid = filterTrigger = ''
+      todayOnly = false
       filterStatus = 'failed'
       tab = 'logs'
       paint()
@@ -278,6 +356,7 @@
       try {
         await req('/api/backup/run', {uid: b.dataset.bkRun})
         say('任务已排队，等待 Agent 接收')
+        todayOnly = false
         filterUid = item.uid
         filterStatus = filterTrigger = ''
         tab = 'logs'
@@ -291,7 +370,7 @@
     })
     const fUid = rootEl.querySelector('#bk-f-uid')
     if (fUid) {
-      rootEl.querySelector('#bk-clear').onclick = () => { filterUid = filterStatus = filterTrigger = ''; paint() }
+      rootEl.querySelector('#bk-clear').onclick = () => { todayOnly = false; filterUid = filterStatus = filterTrigger = ''; paint() }
       fUid.onchange = e => { filterUid = e.target.value; paint() }
       rootEl.querySelector('#bk-f-status').onchange = e => { filterStatus = e.target.value; paint() }
       rootEl.querySelector('#bk-f-trigger').onchange = e => { filterTrigger = e.target.value; paint() }

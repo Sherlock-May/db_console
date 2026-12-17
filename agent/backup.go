@@ -421,6 +421,21 @@ func backupWorker(ctx context.Context, reportURL, token, hostID, hostName string
 	defer schedTicker.Stop()
 
 	execute := func(task backupTask) {
+		started := time.Now().Unix()
+		defer func() {
+			if r := recover(); r != nil {
+				log.Printf("备份执行发生异常 panic task=%s: %v", task.ID, r)
+				_ = backupAPI(ctx, reportURL, token, object{
+					"action": "report", "host": hostID,
+					"id": task.ID, "uid": task.UID, "trigger_type": task.Trigger,
+					"engine": first(task.Engine, "mysqldump"), "status": "failed",
+					"file_path": "", "file_size": int64(0),
+					"duration":   int64(time.Now().Unix() - started),
+					"started_at": started, "finished_at": time.Now().Unix(),
+					"error": fmt.Sprintf("Agent 内部异常: %v", r), "log": "",
+				}, nil)
+			}
+		}()
 		ip := hostIP(reportURL)
 		log.Printf("开始执行备份 task=%s uid=%s trigger=%s", task.ID, task.UID, task.Trigger)
 		result := runBackup(ctx, task, hostName, ip)

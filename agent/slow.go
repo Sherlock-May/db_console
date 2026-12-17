@@ -173,8 +173,20 @@ func slowConnection(ctx context.Context, config, instance string) (*sql.DB, erro
 	}
 	return connectEndpoint(ctx, profile, endpoint)
 }
+func safePing(ctx context.Context, db *sql.DB) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("MySQL 协议握手异常: %v", r)
+		}
+	}()
+	return db.PingContext(ctx)
+}
+
 func connectEndpoint(ctx context.Context, profile map[string]string, endpoint *endpoints) (*sql.DB, error) {
 	for _, address := range append(keys(endpoint.sockets), keys(endpoint.hosts)...) {
+		if strings.Contains(strings.ToLower(address), "mysqlx") {
+			continue
+		}
 		cfg := mysqlDriver.NewConfig()
 		cfg.User, cfg.Passwd = profile["user"], profile["password"]
 		cfg.Net, cfg.Addr = "tcp", address
@@ -189,7 +201,7 @@ func connectEndpoint(ctx context.Context, profile map[string]string, endpoint *e
 		db := sql.OpenDB(connector)
 		db.SetMaxOpenConns(1)
 		check, cancel := context.WithTimeout(ctx, 3*time.Second)
-		err = db.PingContext(check)
+		err = safePing(check, db)
 		cancel()
 		if err == nil {
 			return db, nil
