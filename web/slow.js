@@ -91,7 +91,7 @@
     function info(cs) {
       const box = q('#slow-info')
       if (!cs) {
-        box.innerHTML = '<span class="muted">尚未检测慢日志配置。</span><button class="button" type="button" data-slow="check">检测配置</button>'
+        box.innerHTML = '<span class="muted">正在检测慢日志配置…</span><button class="button" type="button" data-slow="check">检测配置</button>'
         return
       }
       const state = {on:['已启用','ok'],off:['未启用','pause'],unknown:['无法检测','']}[cs.enabled] || ['无法检测','']
@@ -378,6 +378,7 @@
     applyPreset(c.preset)
     sortOptions()
     paint()
+    submit('status')
   }
 
   window.slowLog = {mount, dispose}

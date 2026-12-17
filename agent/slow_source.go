@@ -48,7 +48,15 @@ func (sample *logSample) limited(reason string) {
 	sample.notes = append(sample.notes, reason)
 }
 
+func isMonitorClient(client string) bool {
+	c := strings.TrimSpace(strings.ToLower(client))
+	return c == "monitor" || strings.HasPrefix(c, "monitor[") || strings.HasPrefix(c, "monitor ") || strings.HasPrefix(c, "monitor@")
+}
+
 func (sample *logSample) add(row logRow) {
+	if isMonitorClient(row.client) {
+		return
+	}
 	if len(sample.rows) >= slowSampleCap {
 		sample.limited("超过 10,000 条样本上限。")
 		return
@@ -242,8 +250,61 @@ func seekSlowWindow(file *os.File, size, targetStart int64, loc *time.Location) 
 	return lo, true
 }
 
+func probePrevSchema(file *os.File, offset int64) string {
+	if offset <= 0 {
+		return ""
+	}
+	const lookback = 2 << 20
+	start := offset - lookback
+	if start < 0 {
+		start = 0
+	}
+	if _, err := file.Seek(start, io.SeekStart); err != nil {
+		return ""
+	}
+	reader := bufio.NewReaderSize(io.LimitReader(file, offset-start), 64<<10)
+	if start > 0 {
+		// Discard possible partial first line.
+		for {
+			_, isPrefix, err := reader.ReadLine()
+			if err != nil || !isPrefix {
+				break
+			}
+		}
+	}
+	found := ""
+	for {
+		chunk, isPrefix, err := reader.ReadLine()
+		if isPrefix {
+			for isPrefix && err == nil {
+				_, isPrefix, err = reader.ReadLine()
+			}
+			if err != nil {
+				break
+			}
+			continue
+		}
+		if len(chunk) > 0 {
+			line := string(chunk)
+			if strings.HasPrefix(line, "#") {
+				if match := slowSchema.FindStringSubmatch(line); match != nil {
+					found = match[1]
+				}
+			} else if lower := strings.ToLower(line); strings.HasPrefix(lower, "use ") && strings.HasSuffix(line, ";") {
+				s := strings.TrimSpace(strings.TrimSuffix(line[4:], ";"))
+				found = strings.ReplaceAll(strings.Trim(s, "`"), "``", "`")
+			}
+		}
+		if err != nil {
+			break
+		}
+	}
+	return found
+}
+
 func scanSlowFile(ctx context.Context, file *os.File, zipped bool, budget int64, job slowJob, loc *time.Location, sample *logSample) int64 {
 	var reader io.Reader = file
+	initSchema := ""
 	if zipped {
 		archive, err := gzip.NewReader(io.LimitReader(file, budget))
 		if err != nil {
@@ -253,31 +314,28 @@ func scanSlowFile(ctx context.Context, file *os.File, zipped bool, budget int64,
 		defer archive.Close()
 		reader = archive
 	} else if info, err := file.Stat(); err == nil && info.Size() > 0 {
+		var seekOffset int64
 		if info.Size() > 1<<20 && job.Start > 0 {
 			if offset, ok := seekSlowWindow(file, info.Size(), job.Start, loc); ok {
-				if _, err := file.Seek(offset, io.SeekStart); err != nil {
-					sample.limited("无法定位大日志文件，已跳过。")
-					return 0
-				}
+				seekOffset = offset
 			} else if info.Size() > budget {
-				if _, err := file.Seek(info.Size()-budget, io.SeekStart); err != nil {
-					sample.limited("无法定位大日志文件，已跳过。")
-					return 0
-				}
+				seekOffset = info.Size() - budget
 				sample.limited("文件超过读取上限，只检查了最新的部分字节。")
-			} else {
-				_, _ = file.Seek(0, io.SeekStart)
 			}
 		} else if info.Size() > budget {
-			if _, err := file.Seek(info.Size()-budget, io.SeekStart); err != nil {
-				sample.limited("无法定位大日志文件，已跳过。")
-				return 0
-			}
+			seekOffset = info.Size() - budget
 			sample.limited("文件超过读取上限，只检查了最新的部分字节。")
+		}
+		if seekOffset > 0 {
+			initSchema = probePrevSchema(file, seekOffset)
+		}
+		if _, err := file.Seek(seekOffset, io.SeekStart); err != nil {
+			sample.limited("无法定位大日志文件，已跳过。")
+			return 0
 		}
 	}
 	limited := &io.LimitedReader{R: reader, N: budget}
-	recordFile(ctx, limited, job, loc, sample)
+	recordFileWithSchema(ctx, limited, job, loc, sample, initSchema)
 	if limited.N == 0 {
 		sample.limited("FILE 读取达到 64 MiB 上限。")
 	}
@@ -302,12 +360,16 @@ func logTime(value string, loc *time.Location) int64 {
 }
 
 func recordFile(ctx context.Context, input io.Reader, job slowJob, loc *time.Location, result *logSample) {
+	recordFileWithSchema(ctx, input, job, loc, result, "")
+}
+
+func recordFileWithSchema(ctx context.Context, input io.Reader, job slowJob, loc *time.Location, result *logSample, initSchema string) {
 	reader := bufio.NewReaderSize(input, 32<<10)
 	var sqlText bytes.Buffer
 	var record logRow
 	gotHeader, tooLong := false, false
 	var inheritedTime int64
-	schema := ""
+	schema := initSchema
 	finish := func() {
 		if record.at <= 0 {
 			record.at = inheritedTime

@@ -133,6 +133,7 @@ func normalizeSQL(raw, mode string) (string, string) {
 
 type digestGroup struct {
 	id, kind, masked, schema string
+	ambiguousSchema          bool
 	example                  logRow
 	count                    int
 	total, maximum, lock     float64
@@ -144,7 +145,79 @@ type digestGroup struct {
 	samples                  []object
 }
 
+func loadTableSchemas(ctx context.Context, db *sql.DB) map[string][]string {
+	if db == nil {
+		return nil
+	}
+	local, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	rows, err := db.QueryContext(local, `SELECT TABLE_SCHEMA, TABLE_NAME FROM information_schema.TABLES
+		WHERE TABLE_TYPE IN ('BASE TABLE','VIEW')
+		  AND TABLE_SCHEMA NOT IN ('mysql','information_schema','performance_schema','sys')`)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	out := map[string][]string{}
+	for rows.Next() {
+		var s, t string
+		if err := rows.Scan(&s, &t); err != nil {
+			continue
+		}
+		key := strings.ToLower(t)
+		if !contains(out[key], s) {
+			out[key] = append(out[key], s)
+		}
+	}
+	return out
+}
+
+func inferUniqueSchema(rawSQL string, tableSchemas map[string][]string) (string, bool) {
+	if len(tableSchemas) == 0 {
+		return "", false
+	}
+	stmt, err := sqlparser.Parse(strings.TrimSuffix(strings.TrimSpace(rawSQL), ";"))
+	if err != nil {
+		return "", false
+	}
+	candidate := ""
+	ambiguous := false
+	_ = sqlparser.Walk(func(node sqlparser.SQLNode) (bool, error) {
+		tn, ok := node.(sqlparser.TableName)
+		if !ok || tn.IsEmpty() || !tn.Qualifier.IsEmpty() {
+			return true, nil
+		}
+		schemas := tableSchemas[strings.ToLower(tn.Name.String())]
+		if len(schemas) > 1 {
+			ambiguous = true
+			return false, nil
+		}
+		if len(schemas) == 1 {
+			if candidate == "" {
+				candidate = schemas[0]
+			} else if !strings.EqualFold(candidate, schemas[0]) {
+				ambiguous = true
+				return false, nil
+			}
+		}
+		return true, nil
+	}, stmt)
+	if ambiguous {
+		return "", true
+	}
+	return candidate, false
+}
+
 func aggregateSlow(ctx context.Context, db *sql.DB, vars map[string]string, job slowJob, rows []logRow) object {
+	var tableSchemas map[string][]string
+	if db != nil {
+		for _, r := range rows {
+			if r.schema == "" {
+				tableSchemas = loadTableSchemas(ctx, db)
+				break
+			}
+		}
+	}
 	grouped := map[string]*digestGroup{}
 	step := int64(60)
 	if job.End-job.Start > 6*3600 {
@@ -166,6 +239,14 @@ func aggregateSlow(ctx context.Context, db *sql.DB, vars map[string]string, job 
 			excluded++
 			continue
 		}
+		ambiguous := false
+		if row.schema == "" && len(tableSchemas) > 0 {
+			if inferred, amb := inferUniqueSchema(row.raw, tableSchemas); inferred != "" {
+				row.schema = inferred
+			} else if amb {
+				ambiguous = true
+			}
+		}
 		kind, masked := normalizeSQL(row.raw, vars["sql_mode"])
 		text := clip(row.raw, detailBytes)
 		if secretSQL.MatchString(row.raw) || strings.HasPrefix(masked, "[账号权限") {
@@ -175,8 +256,10 @@ func aggregateSlow(ctx context.Context, db *sql.DB, vars map[string]string, job 
 		hash := fmt.Sprintf("%x", sha256.Sum256([]byte(row.schema+"\x00"+masked)))[:20]
 		g := grouped[hash]
 		if g == nil {
-			g = &digestGroup{id: hash, kind: kind, masked: masked, schema: row.schema, example: row, first: row.at}
+			g = &digestGroup{id: hash, kind: kind, masked: masked, schema: row.schema, ambiguousSchema: ambiguous, example: row, first: row.at}
 			grouped[hash] = g
+		} else if ambiguous {
+			g.ambiguousSchema = true
 		}
 		if row.query > g.maximum {
 			g.example = row
@@ -560,6 +643,9 @@ func diagnoseSlow(ctx context.Context, db *sql.DB, vars map[string]string, g *di
 	entry["plan_note"] = "证据不足，未获取计划。仅对累计耗时靠前的最多 20 组可分析 DML 进行结构诊断。"
 	if examine {
 		evaluatePlan(ctx, db, g, entry, locked, add)
+		if g.ambiguousSchema && entry["plan_note"] == "无法安全重建此语句，未请求执行计划。" {
+			entry["plan_note"] = "多个库存在同名表，无法自动确定所属库，未请求执行计划。"
+		}
 	}
 	if len(findings) == 0 {
 		findings = append(findings, object{"code": "证据不足", "confidence": "证据不足", "evidence": entry["plan_note"], "advice": "核对样本范围、执行计划可用性及监控账号权限，暂不生成索引。"})

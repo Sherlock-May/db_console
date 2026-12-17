@@ -227,3 +227,46 @@ func TestSeekSlowWindow(t *testing.T) {
 		t.Fatalf("expected early stop after job.End+300, but read %d bytes", used)
 	}
 }
+
+func TestProbePrevSchemaAndUniqueInfer(t *testing.T) {
+	f, err := os.CreateTemp(t.TempDir(), "slow-schema-*.log")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	base := int64(1700000000)
+	fmt.Fprintf(f, "# Time: %s\n# User@Host: app[app] @ [10.0.0.1]\n# Query_time: 1.500000  Lock_time: 0.000100 Rows_sent: 1  Rows_examined: 100\nuse `fanwei`;\nSET timestamp=%d;\nSELECT * FROM hrmresource WHERE id=1;\n",
+		time.Unix(base, 0).UTC().Format(time.RFC3339Nano), base)
+	for i := int64(2); i < 12000; i += 2 {
+		ts := base + i
+		fmt.Fprintf(f, "# Time: %s\n# User@Host: app[app] @ [10.0.0.1]\n# Query_time: 1.500000  Lock_time: 0.000100 Rows_sent: 1  Rows_examined: 100\nSET timestamp=%d;\nSELECT * FROM hrmresource WHERE id=%d;\n",
+			time.Unix(ts, 0).UTC().Format(time.RFC3339Nano), ts, i)
+	}
+	sample := logSample{source: "FILE"}
+	scanSlowFile(context.Background(), f, false, 1<<20, slowJob{Start: base + 10000, End: base + 10010}, time.UTC, &sample)
+	if len(sample.rows) == 0 || sample.rows[0].schema != "fanwei" {
+		t.Fatalf("expected looked-back schema 'fanwei', got rows=%d schema=%q", len(sample.rows), func() string {
+			if len(sample.rows) > 0 {
+				return sample.rows[0].schema
+			}
+			return ""
+		}())
+	}
+
+	tableSchemas := map[string][]string{
+		"hrmresource": {"fanwei"},
+		"orders":      {"db_a", "db_b"},
+	}
+	if s, amb := inferUniqueSchema("select * from `HrmResource` where status in (1,2);", tableSchemas); s != "fanwei" || amb {
+		t.Fatalf("expected unique schema fanwei, got s=%q amb=%v", s, amb)
+	}
+	if s, amb := inferUniqueSchema("select * from orders where id = 1;", tableSchemas); s != "" || !amb {
+		t.Fatalf("expected ambiguous for duplicate table orders, got s=%q amb=%v", s, amb)
+	}
+	filtered := logSample{source: "FILE"}
+	filtered.add(logRow{client: "monitor[monitor] @ localhost [] Id: 1", raw: "SELECT 1;"})
+	filtered.add(logRow{client: "monitoring[monitoring] @ [10.0.0.2]", raw: "SELECT 2;"})
+	if len(filtered.rows) != 1 || filtered.rows[0].raw != "SELECT 2;" {
+		t.Fatalf("expected only monitor user filtered, got %+v", filtered.rows)
+	}
+}
