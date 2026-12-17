@@ -32,7 +32,11 @@ const table = (headers, rows) => '<table><thead><tr>' + headers.map(h => '<th sc
   '</tr></thead><tbody>' + rows.map(row => '<tr>' + row.map((v,i) => '<td'+(i?' data-label="'+esc(headers[i])+'"':'')+'>'+v+'</td>').join('') + '</tr>').join('') + '</tbody></table>'
 let hosts = [], selected = '', filter = 'all', loaded = false
 let monitor = null, catalogRequest = null, refreshTimer
-let assetView='instances'
+let assetView='instances', alertTab='active'
+let alertData = {active: [], events: [], summary: {firing: 0, critical: 0, warning: 0}}
+let hubResize
+let hubMetric = 'cpu', hubWindow = 3600, hubChosen = null, hubSort = 'cpu', hubSeriesReq = null
+let inspectFilter = 'all', inspectPollTimer = 0
 
 function instanceId(instance) {
   return instance.uid || instance.server_uuid || String(instance.port || instance.sockets?.join(',') || instance.ports?.join(','))
@@ -362,17 +366,474 @@ function inspectPage(r,tab){
   }
   paint();read(false)
 }
+function updateAlertBadge(){
+  const badgeEl=byId('alert-badge')
+  const count=alertData.summary?.firing||0
+  badgeEl.hidden=!count
+  badgeEl.textContent=count>99?'99+':String(count)
+}
+let dashSort='disk'
+function resourceRow(r){
+  const st=r.i.status||{},c=st.Threads_connected,m=r.i.max_connections
+  const connPct=Number.isFinite(c)&&Number.isFinite(m)&&m>0?Math.round(1000*c/m)/10:NaN
+  const rr=st.Innodb_buffer_pool_read_requests,rd=st.Innodb_buffer_pool_reads
+  const hit=Number.isFinite(rr)&&rr>0&&Number.isFinite(rd)?Math.round(10000*(1-rd/rr))/100:NaN
+  return {r,cpu:r.h.cpu,mem:r.h.memory?.percent,disk:disk(r),connPct,connText:`${c??'—'} / ${m??'—'}`,run:st.Threads_running,hit}
+}
+function renderRanks(){
+  const metrics={disk:'数据盘',connPct:'连接',mem:'内存',cpu:'CPU'}
+  const top=fleet.filter(r=>online(r.h)).map(resourceRow).filter(x=>Number.isFinite(x[dashSort]))
+    .sort((a,b)=>b[dashSort]-a[dashSort]).slice(0,5)
+  const ranks=top.map((x,n)=>{
+    const {r}=x,v=x[dashSort],name=esc(label(r))
+    return `<a class="rank-row" href="${r.i.uid?nodeLink(r,'monitor'):'#instances'}">
+      <span class="rank-index">${n+1}</span><span class="rank-name"><b>${name}</b><small>${esc(addr(r))}</small></span>
+      <span class="capacity"><i style="width:${Math.min(100,Math.max(0,v))}%;background:var(--${v>=90?'red-mark':v>=80?'warn-mark':'accent-fill'})"></i></span>
+      <span class="rank-number">${pct(v)}${dashSort==='connPct'?'<small>'+esc(x.connText)+'</small>':''}</span></a>`
+  }).join('')
+  const card=byId('resource-top')
+  card.innerHTML=`<div class="panel-head"><h2>资源使用率 <small>TOP 5</small></h2><div class="segmented" aria-label="排行指标">${Object.entries(metrics).map(([k,v])=>`<button data-rank="${k}" aria-pressed="${k===dashSort}">${v}</button>`).join('')}</div></div>
+    ${ranks||'<p class="empty">在线实例暂无该指标</p>'}
+    <div class="rank-foot">仅统计在线主机上的实例<a href="#monitor-hub">对比监控指标 →</a></div>`
+  card.onclick=e=>{
+    const key=e.target.dataset.rank
+    if(key&&key!==dashSort){dashSort=key;renderRanks();card.querySelector('[aria-pressed=true]').focus({preventScroll:true})}
+  }
+}
+function renderDashboard(){
+  const box=byId('dashboard')
+  const onlineHosts=hosts.filter(online).length
+  const normalInst=fleet.filter(r=>r.state[1]==='ok').length
+  const issueInst=fleet.filter(r=>r.level!==0)
+  const active=alertData.active||[]
+  const firing=active.length, crit=alertData.summary?.critical||0
+  const kpis=`<div class="kpi-bar" style="margin-bottom:16px">
+    <a class="kpi-card" href="#instances"><span class="kpi-icon blue"><svg class="icon" viewBox="0 0 24 24"><ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v12a8 3 0 0 0 16 0V6"/></svg></span><div><span class="kpi-label">MySQL 实例</span><strong class="kpi-val">${fleet.length}</strong><small class="muted">正常 ${normalInst}</small></div></a>
+    <a class="kpi-card" data-hosts href="#instances"><span class="kpi-icon purple"><svg class="icon" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="7" rx="1.5"/><rect x="3" y="13" width="18" height="7" rx="1.5"/></svg></span><div><span class="kpi-label">在线主机</span><strong class="kpi-val">${onlineHosts}</strong><small>共 ${hosts.length} 台</small></div></a>
+    <a class="kpi-card" href="#alerts"><span class="kpi-icon ${firing?'red':'green'}"><svg class="icon" viewBox="0 0 24 24"><path d="M18 8a6 6 0 1 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/></svg></span><div><span class="kpi-label">当前告警</span><strong class="kpi-val">${alertData.failed?"—":firing}</strong><small>${alertData.failed?"读取失败":crit?'严重 '+crit:'无严重告警'}</small></div></a>
+    <a class="kpi-card" href="#instances"><span class="kpi-icon ${issueInst.length?'red':'green'}"><svg class="icon" viewBox="0 0 24 24"><path d="M12 9v4m0 4h.01M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/></svg></span><div><span class="kpi-label">需关注实例</span><strong class="kpi-val">${issueInst.length}</strong><small>离线 ${fleet.filter(r=>!online(r.h)).length}</small></div></a>
+  </div>`
+
+  const counts=[0,1,2,3].map(n=>fleet.filter(r=>r.level===n).length)
+  const states=['采集正常','复制停止','采集异常','主机离线']
+  const colors=['--green-mark','--warn-mark','--red-mark','--neutral-mark']
+  let offset=0
+  const arcs=counts.map((n,i)=>{
+    const start=offset
+    offset+=100*n/(fleet.length||1)
+    return `var(${colors[i]}) ${start}% ${offset}%`
+  })
+  const rate=fleet.length?Math.round(normalInst*1000/fleet.length)/10+'%':'—'
+  const health=`<section class="panel health">
+    <div class="panel-head"><h2>实例状态</h2><a href="#instances">实例管理 →</a></div>
+    <div class="distribution">
+      <div class="donut" style="background:${fleet.length?'conic-gradient('+arcs.join(',')+')':'var(--line)'}"><div><strong>${rate}</strong>正常占比</div></div>
+      <div>${states.map((name,i)=>`<button data-level="${['ok','stopped','issues','offline'][i]}"><i style="background:var(${colors[i]})"></i>${name}<b>${counts[i]}</b></button>`).join('')}</div>
+    </div></section>`
+  const alerts=active.slice(0,5).map(a=>`<a class="event" href="${a.uid?'#instance/'+esc(a.uid)+'/overview':'#alerts'}" title="${esc(stamp(a.first_at))}">
+    ${badge(a.severity==='critical'?'严重':'警告',a.severity==='critical'?'warn':'pause')}<span>${esc(a.rule_name)} · ${esc(a.target)}</span><b>${esc(a.value)}</b></a>`).join('')
+  const issues=issueInst.slice(0,5).map(r=>`<a class="event" href="${r.i.uid?nodeLink(r):'#instances'}">${badge(...r.state)}<span>${esc(label(r))} · ${esc(addr(r))}</span></a>`).join('')
+  const attention=`<section class="panel attention"><div class="panel-head"><h2>当前告警</h2><a href="#alerts">告警中心 →</a></div>
+    ${alertData.failed?'<p class="empty warn">告警读取失败，请刷新</p>':alerts||'<div class="calm"><svg class="icon" viewBox="0 0 24 24"><path d="M12 3 4 6v6c0 5 4 8 8 10 4-2 8-5 8-10V6Z M8 12l3 3 5-6"/></svg>暂无触发中的告警</div>'}</section>`
+  box.innerHTML=`<div class="pagehead"><h1>工作台</h1><div class="flex"><a class="button" href="#settings">告警设置</a><a class="button primary" href="#agent">＋ 接入服务器</a></div></div>
+    ${kpis}${issues?'<section class="panel"><div class="panel-head"><h2>异常与离线实例</h2><a href="#instances">查看实例 →</a></div>'+issues+'</section>':''}
+    <div class="dash-grid"><section id="resource-top" class="panel"></section><div>${health}${attention}</div></div>`
+  renderRanks()
+  box.querySelectorAll('a[href="#instances"]').forEach(a=>a.onclick=()=>{
+    reset();assetView=a.hasAttribute('data-hosts')?'hosts':'instances';page=lastScroll=0
+  })
+  box.querySelectorAll('[data-level]').forEach(b=>b.onclick=()=>{
+    reset();filter=b.dataset.level;assetView='instances';page=lastScroll=0;location.hash='instances'
+  })
+}
+function renderAlerts(){
+  const box=byId('alerts')
+  if(alertData.failed){box.innerHTML='<div class="pagehead"><h1>告警中心</h1></div><p class="empty warn">告警读取失败，请刷新</p>';return}
+  const {active=[],events=[],summary={firing:0,critical:0,warning:0}}=alertData
+  const tabsBar=`<div class="tabs" style="margin-bottom:12px">
+    <button type="button" class="tab" data-alert-tab="active" aria-pressed="${alertTab==='active'}">当前活跃告警 (${active.length})</button>
+    <button type="button" class="tab" data-alert-tab="events" aria-pressed="${alertTab==='events'}">历史告警记录 (${events.length})</button>
+  </div>`
+  const body=alertTab==='active'
+    ? (active.length
+        ? rowsTable(['状态','级别','目标实例','规则','当前值','详情','首次触发','最近命中'],active.map(a=>[
+            badge('触发中','warn'),
+            badge(a.severity==='critical'?'严重':'警告',a.severity==='critical'?'warn':'pause'),
+            a.uid?`<a href="#instance/${esc(a.uid)}/overview">${esc(a.target)}</a>`:esc(a.target),
+            esc(a.rule_name),esc(a.value),esc(a.message),esc(stamp(a.first_at)),esc(stamp(a.last_at))
+          ]))
+        : '<p class="empty">当前没有触发中的告警。</p>')
+    : (events.length
+        ? rowsTable(['时间','动作','级别','目标实例','规则','当前值','详情','钉钉推送'],events.map(ev=>[
+            esc(stamp(ev.created)),
+            ev.action==='firing'?badge('触发','warn'):badge('已恢复','ok'),
+            badge(ev.severity==='critical'?'严重':'警告',ev.severity==='critical'?'warn':'pause'),
+            ev.uid?`<a href="#instance/${esc(ev.uid)}/overview">${esc(ev.target)}</a>`:esc(ev.target),
+            esc(ev.rule_name),esc(ev.value),esc(ev.message),
+            ev.notified?badge('已发送','ok'):'<span class="muted">未推送</span>'
+          ]))
+        : '<p class="empty">最近 30 天内暂无历史告警事件。</p>')
+  box.innerHTML=`<div class="pagehead"><h1>告警中心</h1><div class="flex">${badge('触发中 '+summary.firing,summary.firing?'warn':'ok')} ${summary.critical?badge('严重 '+summary.critical,'warn'):''} ${summary.warning?badge('警告 '+summary.warning,'pause'):''}<a class="button primary" href="#settings">通知与阈值设置</a></div></div>`+
+    `<section class="panel">${tabsBar}${body}</section>`
+  box.querySelectorAll('[data-alert-tab]').forEach(btnEl=>{
+    btnEl.onclick=()=>{alertTab=btnEl.dataset.alertTab;renderAlerts()}
+  })
+}
+async function renderSettings(force=false){
+  const box=byId('settings')
+  if(!force&&box.dataset.ready==='1')return
+  box.innerHTML='<div class="pagehead"><h1>系统设置</h1></div><section class="panel"><p class="empty">正在读取配置…</p></section>'
+  try{
+    const cfg=await api('/api/settings')
+    box.innerHTML=`<div class="pagehead"><h1>系统设置</h1></div>
+    <form id="settings-form" class="settings-grid">
+      <section class="panel">
+        <div class="panel-head"><h2>钉钉告警通知</h2></div>
+        <div class="set-form">
+          <label class="set-field full set-check"><input type="checkbox" name="dingtalk_enabled"${cfg.dingtalk_enabled?' checked':''}> 启用钉钉群机器人告警推送</label>
+          <label class="set-field full">Webhook 地址<input type="password" autocomplete="off" name="dingtalk_webhook" value="${esc(cfg.dingtalk_webhook||'')}" placeholder="https://oapi.dingtalk.com/robot/send?access_token=..." spellcheck="false"></label>
+          <label class="set-field full">加签密钥 Secret（选填，安全设置为“加签”时填写）<input type="password" name="dingtalk_secret" value="${esc(cfg.dingtalk_secret||'')}" placeholder="SEC..." autocomplete="off"></label>
+          <label class="set-field">静默开始时间（选填）<input type="text" name="silent_start" value="${esc(cfg.silent_start||'')}" placeholder="01:00" maxlength="5"></label>
+          <label class="set-field">静默结束时间（选填）<input type="text" name="silent_end" value="${esc(cfg.silent_end||'')}" placeholder="05:00" maxlength="5"></label>
+          <div class="set-field full"><span class="set-hint">仅在告警首次触发或恢复正常时各推送一次，避免刷屏。</span></div>
+        </div>
+      </section>
+      <section class="panel">
+        <div class="panel-head"><h2>内置告警阈值与数据保留</h2></div>
+        <div class="set-form">
+          <label class="set-field">主机离线判定（分钟）<input type="number" name="offline_minutes" min="1" max="1440" value="${cfg.offline_minutes}" required></label>
+          <label class="set-field">连续命中防抖次数<input type="number" name="consecutive" min="1" max="10" value="${cfg.consecutive}" required></label>
+          <label class="set-field">连接使用率告警阈值（%）<input type="number" name="conn_pct" min="1" max="100" value="${cfg.conn_pct}" required></label>
+          <label class="set-field">磁盘使用率告警阈值（%）<input type="number" name="disk_pct" min="1" max="100" value="${cfg.disk_pct}" required></label>
+          <label class="set-field">复制延迟告警阈值（秒）<input type="number" name="repl_lag_sec" min="1" max="86400" value="${cfg.repl_lag_sec}" required></label>
+          <label class="set-field">单周期死锁增量阈值（次）<input type="number" name="deadlock_delta" min="1" max="10000" value="${cfg.deadlock_delta}" required></label>
+          <label class="set-field full">监控样本保留天数（1–30 天）<input type="number" name="retention_days" min="1" max="30" value="${cfg.retention_days}" required></label>
+          <div class="set-field full"><span class="set-hint">内置规则还包括：实例采集失败（严重）、主从复制中断（严重）。</span></div>
+        </div>
+      </section>
+      <div class="panel flex settings-actions">
+        <button type="submit" class="button primary">保存设置</button>
+        <button type="button" class="button" id="btn-test-dingtalk">发送测试消息</button>
+        <span id="settings-status" class="muted" role="status"></span>
+      </div>
+    </form>`
+    box.dataset.ready='1'
+    const form=byId('settings-form'), st=byId('settings-status')
+    const collect=()=>{
+      const fd=new FormData(form)
+      return {
+        dingtalk_enabled: form.querySelector('[name=dingtalk_enabled]').checked,
+        dingtalk_webhook: fd.get('dingtalk_webhook').trim(),
+        dingtalk_secret: fd.get('dingtalk_secret').trim(),
+        silent_start: fd.get('silent_start').trim(),
+        silent_end: fd.get('silent_end').trim(),
+        offline_minutes: Number(fd.get('offline_minutes')),
+        consecutive: Number(fd.get('consecutive')),
+        conn_pct: Number(fd.get('conn_pct')),
+        disk_pct: Number(fd.get('disk_pct')),
+        repl_lag_sec: Number(fd.get('repl_lag_sec')),
+        deadlock_delta: Number(fd.get('deadlock_delta')),
+        retention_days: Number(fd.get('retention_days')),
+      }
+    }
+    form.onsubmit=async e=>{
+      e.preventDefault()
+      st.textContent='正在保存…'
+      try{
+        await api('/api/settings',collect())
+        st.textContent='已保存'
+        say('系统设置已保存')
+      }catch(err){st.textContent=err.message;say(err.message)}
+    }
+    byId('btn-test-dingtalk').onclick=async ()=>{
+      st.textContent='正在发送测试消息…'
+      try{
+        const d=collect()
+        const res=await api('/api/settings/test-dingtalk',{dingtalk_webhook:d.dingtalk_webhook,dingtalk_secret:d.dingtalk_secret})
+        st.textContent=res.message||'发送成功'
+        say(res.message||'测试消息已发送')
+      }catch(err){st.textContent=err.message;say(err.message)}
+    }
+  }catch(err){
+    box.innerHTML=`<div class="pagehead"><h1>系统设置</h1></div><section class="panel"><p class="empty warn">${esc(err.message)}</p></section>`
+  }
+}
+const HUB_COLORS=['#2563eb','#059669','#7c3aed','#d97706','#0891b2']
+const HUB_METRICS={
+  cpu:{label:'CPU 使用率',unit:'%',val:(s)=>s.cpu},
+  mem:{label:'内存使用率',unit:'%',val:(s)=>s.memory?.percent},
+  conn:{label:'总连接数',unit:'',val:(s,inst)=>inst?.status?.Threads_connected},
+  qps:{label:'QPS (次/秒)',unit:'/s',rate:(a,b,dt)=>{const x=a?.status?.Questions,y=b?.status?.Questions;return(Number.isFinite(x)&&Number.isFinite(y)&&y>=x&&dt>0)?(y-x)/dt:NaN}},
+  io:{label:'磁盘吞吐 (MiB/s)',unit:'MiB/s',rate:(a,b,dt)=>{
+    const sum=o=>Object.values(o||{}).reduce((n,v)=>n+(Number(v)||0),0)
+    const x=sum(a?.system?.diskRead)+sum(a?.system?.diskWrite),y=sum(b?.system?.diskRead)+sum(b?.system?.diskWrite)
+    return(y>=x&&dt>0)?(y-x)/dt/1048576:NaN
+  }}
+}
+function drawHubChart(container,seriesList,metric){
+  const W=Math.max(270,container.clientWidth-32),H=260,L=metric.unit==="MiB/s"?90:54,R=24,T=16,B=28,pw=W-L-R,ph=H-T-B
+  const allPts=seriesList.flatMap(s=>s.points)
+  if(!allPts.length){container.innerHTML='<p class="empty">所选时间范围内暂无可用监控样本。</p>';return}
+  let minT=Infinity,maxT=-Infinity,maxV=0
+  for(const p of allPts){if(p.t<minT)minT=p.t;if(p.t>maxT)maxT=p.t;if(p.v>maxV)maxV=p.v}
+  if(maxT<=minT)maxT=minT+60
+  if(metric.unit==='%')maxV=Math.max(5,Math.ceil(maxV/5)*5)
+  else maxV=maxV<=0?1:maxV*1.15
+  const sx=t=>L+((t-minT)/(maxT-minT))*pw
+  const sy=v=>T+ph-(Math.max(0,v)/maxV)*ph
+  const grid=[0,0.25,0.5,0.75,1].map(f=>{
+    const y=T+ph*(1-f),v=maxV*f
+    const lbl=v>=100?Math.round(v):v.toFixed(1)
+    return `<line x1="${L}" y1="${y}" x2="${W-R}" y2="${y}" stroke="var(--grid)" stroke-width="1"/><text x="${L-6}" y="${y+4}" text-anchor="end" fill="var(--quiet)" font-size="11">${lbl}${metric.unit}</text>`
+  }).join('')
+  const xTicks=(W<550?[0,0.5,1]:[0,0.25,0.5,0.75,1]).map(f=>{
+    const t=Math.round(minT+(maxT-minT)*f),x=sx(t)
+    const lbl=new Date(t*1000).toLocaleTimeString('zh-CN',{hour12:false,hour:'2-digit',minute:'2-digit'})
+    return `<text x="${x}" y="${H-6}" text-anchor="middle" fill="var(--quiet)" font-size="11">${lbl}</text>`
+  }).join('')
+  const lines=seriesList.map(s=>{
+    if(s.points.length<2)return ''
+    const d=s.points.map((p,idx)=>(idx?'L':'M')+sx(p.t).toFixed(1)+','+sy(p.v).toFixed(1)).join(' ')
+    return `<path d="${d}" fill="none" stroke="${s.color}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>`
+  }).join('')
+  container.innerHTML=`<div class="hub-chart-wrap"><svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">${grid}${xTicks}${lines}<line id="hub-cross" x1="0" y1="${T}" x2="0" y2="${T+ph}" stroke="var(--accent)" stroke-dasharray="3 3" stroke-width="1" hidden/></svg><div class="hub-tip" id="hub-tip" hidden></div></div>`
+  const svg=container.querySelector('svg'),cross=container.querySelector('#hub-cross'),tip=container.querySelector('#hub-tip')
+  svg.onmousemove=e=>{
+    const rect=svg.getBoundingClientRect()
+    const rx=(e.clientX-rect.left)/rect.width*W
+    if(rx<L||rx>W-R){cross.setAttribute('hidden','');tip.hidden=true;return}
+    const targetT=minT+((rx-L)/pw)*(maxT-minT)
+    cross.setAttribute('x1',rx.toFixed(1));cross.setAttribute('x2',rx.toFixed(1));cross.removeAttribute('hidden')
+    const rows=seriesList.map(s=>{
+      let best=null,dist=Infinity
+      for(const p of s.points){const d=Math.abs(p.t-targetT);if(d<dist){dist=d;best=p}}
+      const valText=best?(best.v>=100?Math.round(best.v):best.v.toFixed(2))+metric.unit:'—'
+      return `<div class="hub-tip-row"><span class="hub-tip-name"><span class="hub-dot" style="background:${s.color}"></span>${esc(s.name)}</span><b>${valText}</b></div>`
+    }).join('')
+    tip.innerHTML=`<div class="muted">${new Date(targetT*1000).toLocaleTimeString('zh-CN',{hour12:false})}</div>${rows}`
+    tip.style.right=rx>W/2?'auto':'12px'
+    tip.style.left=rx>W/2?'12px':'auto'
+    tip.hidden=false
+  }
+  svg.onmouseleave=()=>{cross.setAttribute('hidden','');tip.hidden=true}
+}
+async function loadHubSeries(){
+  const chartBox=byId('hub-chart')
+  if(!chartBox)return
+  const targets=fleet.filter(r=>hubChosen.has(r.i.uid)).slice(0,5)
+  if(!targets.length){chartBox.innerHTML='<p class="empty">请至少勾选 1 个实例进行对比。</p>';return}
+  chartBox.innerHTML='<p class="empty">正在加载对比曲线…</p>'
+  const req=hubSeriesReq={}
+  const end=Math.floor(Date.now()/1000),start=end-hubWindow
+  const metric=HUB_METRICS[hubMetric]||HUB_METRICS.cpu
+  try{
+    const byHost=new Map()
+    await Promise.all([...new Set(targets.map(r=>r.h.id))].map(async hid=>{
+      byHost.set(hid,await api('/api/hosts?'+new URLSearchParams({id:hid,start,end})))
+    }))
+    if(hubSeriesReq!==req)return
+    const series=targets.map((r,idx)=>{
+      const samples=byHost.get(r.h.id)||[]
+      const pts=[]
+      for(let k=0;k<samples.length;k++){
+        const cur=samples[k]
+        const inst=(cur.instances||[]).find(x=>x.uid===r.i.uid||String(x.port)===String(r.i.port))
+        let v=NaN
+        if(metric.val)v=metric.val(cur,inst)??NaN
+        else if(metric.rate&&k>0){
+          const prev=samples[k-1]
+          const pinst=(prev.instances||[]).find(x=>x.uid===r.i.uid||String(x.port)===String(r.i.port))
+          const dt=cur.seen-prev.seen
+          v=metric.rate(hubMetric==='io'?prev:pinst,hubMetric==='io'?cur:inst,dt)
+        }
+        if(Number.isFinite(v)&&v>=0&&cur.seen>=start)pts.push({t:cur.seen,v})
+      }
+      return {name:label(r),color:HUB_COLORS[idx%HUB_COLORS.length],points:pts}
+    })
+    if(!chartBox.isConnected)return
+    hubResize?.disconnect()
+    hubResize=new ResizeObserver(()=>drawHubChart(chartBox,series,metric))
+    hubResize.observe(chartBox)
+  }catch(e){if(hubSeriesReq===req)chartBox.innerHTML=`<p class="empty warn">${esc(e.message)}</p>`}
+}
+function renderMonitorHub(){
+  hubResize?.disconnect()
+  const box=byId('monitor-hub')
+  const valid=fleet.filter(r=>r.i.uid)
+  if(!hubChosen){hubChosen=new Set(valid.filter(r=>online(r.h)).slice(0,4).map(r=>r.i.uid))}
+  hubChosen=new Set(valid.filter(r=>hubChosen.has(r.i.uid)).map(r=>r.i.uid))
+  const checks=valid.map(r=>{
+    const checked=hubChosen.has(r.i.uid)
+    const cIdx=[...hubChosen].indexOf(r.i.uid)
+    const dot=checked?`<span class="hub-dot" style="background:${HUB_COLORS[cIdx%HUB_COLORS.length]}"></span>`:''
+    return `<label class="hub-check"><input type="checkbox" data-hub-uid="${esc(r.i.uid)}"${checked?' checked':''}>${dot}${esc(label(r))}</label>`
+  }).join('')
+  const metricBtns=Object.entries(HUB_METRICS).map(([k,m])=>`<button type="button" data-hub-metric="${k}" aria-pressed="${k===hubMetric}">${m.label}</button>`).join('')
+  const winBtns=[[900,'15分'],[3600,'1小时'],[21600,'6小时'],[86400,'24小时']].map(([v,l])=>`<button type="button" data-hub-win="${v}" aria-pressed="${v===hubWindow}">${l}</button>`).join('')
+
+  const rankRows=valid.map(resourceRow)
+  const sortKey={cpu:x=>x.cpu??-1,mem:x=>x.mem??-1,disk:x=>x.disk??-1,conn:x=>x.connPct??-1,run:x=>x.run??-1}[hubSort]||(x=>x.cpu??-1)
+  rankRows.sort((a,b)=>sortKey(b)-sortKey(a))
+
+  box.innerHTML=`<div class="pagehead"><h1>监控中心</h1><span class="muted">最多勾选 5 个实例同图叠加对比</span></div>
+    <section class="panel" style="margin-bottom:16px">
+      <div class="panel-head">
+        <div class="segmented" role="group" aria-label="对比指标">${metricBtns}</div>
+        <div class="segmented" role="group" aria-label="时间范围">${winBtns}</div>
+      </div>
+      <div class="hub-checks">${checks||'<span class="muted">暂无已接入实例</span>'}</div>
+      <div id="hub-chart"></div>
+    </section>
+    <section class="panel">
+      <div class="panel-head"><h2>全量实例负载排行</h2>
+        <select id="hub-sort" aria-label="排行维度">
+          <option value="cpu"${hubSort==='cpu'?' selected':''}>按 CPU 降序</option>
+          <option value="mem"${hubSort==='mem'?' selected':''}>按内存降序</option>
+          <option value="disk"${hubSort==='disk'?' selected':''}>按数据盘降序</option>
+          <option value="conn"${hubSort==='conn'?' selected':''}>按连接使用率降序</option>
+          <option value="run"${hubSort==='run'?' selected':''}>按活跃线程降序</option>
+        </select>
+      </div>
+      ${rowsTable(['实例','地址','状态','CPU','内存','数据盘','连接 / 上限','活跃线程','BP 命中率','操作'],rankRows.map(x=>[
+        `<a href="${nodeLink(x.r,'monitor')}"><b>${esc(label(x.r))}</b></a>`,
+        esc(addr(x.r)),badge(...x.r.state),meter(x.cpu,'CPU'),meter(x.mem,'内存'),meter(x.disk,'数据盘'),
+        `${esc(x.connText)}${Number.isFinite(x.connPct)?' ('+x.connPct+'%)':''}`,
+        esc(x.run??'—'),Number.isFinite(x.hit)?x.hit.toFixed(2)+'%':'—',
+        `<a href="${nodeLink(x.r,'monitor')}">详细监控</a>`
+      ]))}
+    </section>`
+
+  box.querySelectorAll('[data-hub-metric]').forEach(b=>b.onclick=()=>{hubMetric=b.dataset.hubMetric;renderMonitorHub()})
+  box.querySelectorAll('[data-hub-win]').forEach(b=>b.onclick=()=>{hubWindow=Number(b.dataset.hubWin);renderMonitorHub()})
+  box.querySelectorAll('[data-hub-uid]').forEach(cb=>cb.onchange=()=>{
+    if(cb.checked){
+      if(hubChosen.size>=5){cb.checked=false;say('最多同时对比 5 个实例');return}
+      hubChosen.add(cb.dataset.hubUid)
+    }else hubChosen.delete(cb.dataset.hubUid)
+    renderMonitorHub()
+  })
+  byId('hub-sort').onchange=e=>{hubSort=e.target.value;renderMonitorHub()}
+  loadHubSeries()
+}
+async function renderInspectHub(){
+  clearTimeout(inspectPollTimer)
+  const box=byId('inspect-hub')
+  try{
+    const data=await api('/api/inspect/summary')
+    if(selected.split('/')[0]!=='inspect-hub')return
+    const s=data.summary||{instances:0,critical:0,warning:0,info:0}
+    const job=data.job||{}
+    const list=(data.findings||[]).filter(f=>inspectFilter==='all'||f.severity===inspectFilter)
+    const prog=job.running
+      ? `<div class="hub-progress"><div>正在排队执行全量巡检（${job.done} / ${job.total}）· 当前：<b>${esc(job.current||'准备中')}</b></div><progress max="${Math.max(1,job.total)}" value="${job.done}"></progress></div>`
+      : (job.finished?`<p class="muted" style="margin:0 0 12px;font-size:12.5px">最近一次全量巡检完成于 ${esc(stamp(job.finished))}${job.errors?.length?' · '+job.errors.length+' 项未完成':''}</p>`:'')
+    const kpis=`<div class="kpi-bar" style="margin-bottom:16px">
+      <div class="kpi-card"><span class="kpi-icon blue"><svg class="icon" viewBox="0 0 24 24"><ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v12a8 3 0 0 0 16 0V6"/></svg></span><div><span class="kpi-label">纳入巡检实例</span><strong class="kpi-val">${s.instances}</strong></div></div>
+      <div class="kpi-card"><span class="kpi-icon ${s.critical?'red':'green'}"><svg class="icon" viewBox="0 0 24 24"><path d="M12 9v4m0 4h.01M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/></svg></span><div><span class="kpi-label">严重风险</span><strong class="kpi-val">${s.critical}</strong></div></div>
+      <div class="kpi-card"><span class="kpi-icon ${s.warning?'purple':'green'}"><svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 8v4m0 4h.01"/></svg></span><div><span class="kpi-label">警告项</span><strong class="kpi-val">${s.warning}</strong></div></div>
+      <div class="kpi-card"><span class="kpi-icon green"><svg class="icon" viewBox="0 0 24 24"><path d="M12 3 4 6v6c0 5 3.5 8.5 8 9 4.5-.5 8-4 8-9V6l-8-3Z"/><path d="m9 12 2 2 4-4"/></svg></span><div><span class="kpi-label">优化建议</span><strong class="kpi-val">${s.info}</strong></div></div>
+    </div>`
+    const filterBar=`<div class="tabs" style="margin-bottom:12px">
+      ${[['all','全部 ('+(data.findings||[]).length+')'],['critical','严重 ('+s.critical+')'],['warning','警告 ('+s.warning+')'],['info','建议 ('+s.info+')']].map(([k,l])=>`<button type="button" class="tab" data-if="${k}" aria-pressed="${inspectFilter===k}">${l}</button>`).join('')}
+    </div>`
+    const sevBadge=sev=>sev==='critical'?badge('严重','warn'):sev==='warning'?badge('警告','pause'):badge('建议','blue')
+    box.innerHTML=`<div class="pagehead"><h1>智能巡检</h1><button type="button" class="button primary" id="btn-run-inspect"${job.running?' disabled':''}>${job.running?'巡检进行中…':'一键全量巡检'}</button></div>`+
+      kpis+`<section class="panel">${prog}${filterBar}${
+        list.length?rowsTable(['级别','分类','目标实例','风险项','说明','操作'],list.map(f=>[
+          sevBadge(f.severity),esc(f.category),
+          f.uid?`<a href="#instance/${esc(f.uid)}/${esc(f.tab||'overview')}">${esc(f.target)}</a>`:esc(f.target),
+          `<b>${esc(f.title)}</b>`,esc(f.detail),
+          f.uid?`<a href="#instance/${esc(f.uid)}/${esc(f.tab||'overview')}">查看详情</a>`:'—'
+        ])):'<p class="empty">当前筛选条件下未发现风险项。点击右上角「一键全量巡检」可刷新所有在线实例的参数与空间体检快照。</p>'
+      }</section>`
+    box.querySelectorAll('[data-if]').forEach(b=>b.onclick=()=>{inspectFilter=b.dataset.if;renderInspectHub()})
+    byId('btn-run-inspect').onclick=async ()=>{
+      try{await api('/api/inspect/run',{});say('已启动全量排队巡检');renderInspectHub()}
+      catch(e){say(e.message)}
+    }
+    if(job.running)inspectPollTimer=setTimeout(renderInspectHub,1500)
+  }catch(e){
+    box.innerHTML=`<div class="pagehead"><h1>智能巡检</h1></div><section class="panel"><p class="empty warn">${esc(e.message)}</p></section>`
+  }
+}
+function renderAgentFleet(){
+  const box=byId('agent-fleet')
+  if(!box)return
+  if(!hosts.length){box.innerHTML='';return}
+  box.innerHTML=block('已接入主机',
+    rowsTable(['主机名','IP','Agent 版本','状态','最后上报','操作'],hosts.map(h=>[
+      `<b>${esc(h.hostname)}</b>`,esc(h.ip||'—'),esc(h.agent_version||'未知'),hostStatus(h),esc(stamp(h.seen)),
+      h.ip?`<button type="button" class="button" data-upgrade-host="${esc(h.ip)}" data-upgrade-name="${esc(h.hostname)}">一键升级</button>`:'—'
+    ]))
+  )
+  box.querySelectorAll('[data-upgrade-host]').forEach(btnEl=>{
+    btnEl.onclick=async ()=>{
+      const hostIp=btnEl.dataset.upgradeHost, hname=btnEl.dataset.upgradeName
+      const url=byId('ssh-url')?.value?.trim()||''
+      btnEl.disabled=true;btnEl.textContent='升级中…'
+      try{
+        const res=await api('/api/agent/ssh',{action:'install',auth_mode:'key',host:hostIp,port:22,user:'root',password:'',report_url:url})
+        if(res.state==='installed'){
+          say(`已升级并重启 ${hname} (${hostIp}) 的 Agent`)
+          load(true)
+        }else{
+          byId('ssh-host').value=hostIp
+          say(res.message||'该主机未配置免密密钥，请使用下方 SSH 表单输入密码升级')
+        }
+      }catch(e){say('升级失败：'+e.message)}
+      finally{btnEl.disabled=false;btnEl.textContent='一键升级'}
+    }
+  })
+}
+function renderPlaceholder(mode){
+  const meta={
+    'backup':['备份管理','此模块尚未开放，当前平台不会执行备份任务。']
+  }[mode]||['功能规划中','']
+  byId('placeholder').innerHTML=`<section class="panel placeholder-box"><h2>${meta[0]}</h2><p>${meta[1]}</p><div class="flex" style="justify-content:center"><a class="button primary" href="#dashboard">返回工作台</a><a class="button" href="#instances">前往实例管理</a></div></section>`
+}
 function render(force=false){
   const [mode,id,tab='overview']=selected.split('/')
-  const enroll=mode==='agent'
-  byId('enrollment').hidden=!enroll
-  inventory.hidden=!!selected
-  detail.hidden=!selected||enroll
-  byId('updated').hidden=byId('refresh').hidden=enroll
-  for(const nav of document.querySelectorAll('.nav-link'))nav.id===(enroll?'nav-agent':'nav-assets')?nav.setAttribute('aria-current','page'):nav.removeAttribute('aria-current')
-  if(enroll)return
-  if(!selected)return overview()
-  const back='<a href="#" class="back">‹　全部实例</a>'
+  const view=!mode||mode==='dashboard'?'dashboard':mode
+  const sections={
+    dashboard:byId('dashboard'),
+    instances:inventory,
+    'monitor-hub':byId('monitor-hub'),
+    alerts:byId('alerts'),
+    'inspect-hub':byId('inspect-hub'),
+    settings:byId('settings'),
+    agent:byId('enrollment'),
+    backup:byId('placeholder')
+  }
+  const isDetail=mode==='instance'||mode==='host'||(mode&&!sections[view])
+  for(const sec of [byId('dashboard'),inventory,detail,byId('monitor-hub'),byId('alerts'),byId('inspect-hub'),byId('settings'),byId('placeholder'),byId('enrollment')]){
+    sec.hidden=true
+  }
+  if(isDetail)detail.hidden=false
+  else (sections[view]||byId('dashboard')).hidden=false
+
+  const navKey=isDetail?'instances':view
+  for(const nav of document.querySelectorAll('.nav-link')){
+    nav.dataset.nav===navKey?nav.setAttribute('aria-current','page'):nav.removeAttribute('aria-current')
+  }
+  const crumbs={
+    dashboard:'工作台',instances:'实例管理','monitor-hub':'监控中心',alerts:'告警中心',
+    'inspect-hub':'智能巡检',backup:'备份管理',agent:'Agent 管理',settings:'系统设置'
+  }
+  byId('page-crumb').textContent=isDetail?'实例详情':(crumbs[view]||'工作台')
+  const hideRefresh=view==='agent'||view==='settings'
+  byId('updated').hidden=byId('refresh').hidden=hideRefresh
+  updateAlertBadge()
+
+  if(view==='agent')return renderAgentFleet()
+  if(view==='settings')return renderSettings(force)
+  if(view==='backup')return renderPlaceholder(view)
+  if(view==='monitor-hub')return renderMonitorHub()
+  if(view==='inspect-hub')return renderInspectHub()
+  if(view==='dashboard')return renderDashboard()
+  if(view==='alerts')return renderAlerts()
+  if(view==='instances')return overview()
+
+  const back='<a href="#instances" class="back">‹　全部实例</a>'
   if(mode!=='instance'){
     const h=hosts.find(h=>h.id===(id||mode))
     detail.innerHTML=back+(h?block(esc(h.hostname)+'　'+esc(h.ip),rowsTable(['实例','版本','状态','角色'],fleet.filter(r=>r.h===h).map(r=>[r.i.uid?`<a href="${nodeLink(r)}">${esc(addr(r))}</a>`:esc(addr(r)),esc(r.i.version),badge(...r.state),r.role])))+block('挂载点',rowsTable(['路径','已用','可用','使用率'],(h.disks||[]).map(d=>[esc(d.path),gib(d.used),gib(d.free),meter(d.percent,'使用率')]))):'未找到主机')
@@ -414,10 +875,12 @@ function render(force=false){
   else if(inspector){inspector.r=r;inspector.sync?.()}
 }
 function dispose(){
+  hubResize?.disconnect();hubSeriesReq=null
   window.slowLog?.dispose()
   window.dbTerminal?.dispose()
   monitor?.destroy();monitor=null
   clearInterval(inspector?.timer);inspector=null;screen=''
+  clearTimeout(inspectPollTimer);inspectPollTimer=0
   document.querySelector('.slow-console[open]')?.close()
 }
 function schedule(){
@@ -430,9 +893,9 @@ async function load(force=false){
   const request=catalogRequest={}
   if(force)byId('refresh').setAttribute('aria-busy','true')
   try{
-    const data=await api('/api/hosts')
+    const [data,al]=await Promise.all([api('/api/hosts'),api('/api/alerts').catch(()=>({failed:true}))])
     if(catalogRequest!==request)return
-    hosts=data;loaded=true;catalog()
+    hosts=data;alertData=al;loaded=true;catalog()
     await render(force)
     byId('updated').textContent='更新于 '+new Date().toLocaleTimeString('zh-CN',{hour12:false})
   }catch(e){
@@ -444,13 +907,16 @@ async function load(force=false){
   }
 }
 function route(){
-  if(!selected)lastScroll=scrollY
+  byId('app-shell').classList.remove('expanded')
+  if(selected==='instances')lastScroll=scrollY
   dispose()
   selected=location.hash.slice(1)
-  if(loaded||selected==='agent')render()
+  if(loaded||selected==='settings')render()
   else load()
-  scrollTo(0,selected?0:lastScroll)
-  window.workspaceUI.enter(selected==='agent'?byId('enrollment'):selected?detail:inventory)
+  scrollTo(0,selected==='instances'?lastScroll:0)
+  const [m]=selected.split('/')
+  const target=m==='agent'?byId('enrollment'):m==='settings'?byId('settings'):m==='alerts'?byId('alerts'):m==='monitor-hub'?byId('monitor-hub'):m==='inspect-hub'?byId('inspect-hub'):m==='instances'?inventory:(!m||m==='dashboard')?byId('dashboard'):(m==='backup'?byId('placeholder'):detail)
+  window.workspaceUI.enter(target)
   schedule()
 }
 function reset(){
@@ -506,6 +972,18 @@ document.addEventListener('click',async e=>{
   window.workspaceUI.enter(byId('hosts'))
 })
 byId('refresh').onclick=()=>load(true)
+if(localStorage.cmdb_rail==='1')byId('app-shell').classList.add('collapsed')
+byId('rail-toggle').onclick=()=>{
+  if(matchMedia('(max-width:900px)').matches){byId('app-shell').classList.toggle('expanded');return}
+  const collapsed=byId('app-shell').classList.toggle('collapsed')
+  localStorage.cmdb_rail=collapsed?'1':'0'
+}
+document.addEventListener('keydown',e=>{
+  if(e.key==='Escape')byId('app-shell').classList.remove('expanded')
+})
+document.addEventListener('click',e=>{
+  if(!e.target.closest('#app-rail,#rail-toggle')||e.target.closest('#app-rail a'))byId('app-shell').classList.remove('expanded')
+})
 window.addEventListener('hashchange',route)
 document.addEventListener('visibilitychange',schedule)
 window.addEventListener('DOMContentLoaded',route)

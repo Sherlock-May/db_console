@@ -12,6 +12,8 @@ from threading import Thread
 from urllib.parse import parse_qs, urlsplit
 
 from deploy import BUNDLE, REPORT_URL, DeployError, config, ssh_action
+import alerts
+import inspect_hub
 import slow
 import assets
 import terminal
@@ -87,6 +89,18 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, SLOW_CSS, "text/css; charset=utf-8")
         if target.path == "/api/slow":
             return self.slow_action(query=parse_qs(target.query))
+        if target.path == "/api/alerts":
+            with closing(sqlite3.connect(DB)) as db, db:
+                db.execute("BEGIN IMMEDIATE")
+                cfg, events, data = alerts.snapshot(db, int(time.time()))
+            alerts.notify(cfg, events)
+            return self.reply(200, data)
+        if target.path == "/api/settings":
+            with closing(sqlite3.connect(DB)) as db:
+                return self.reply(200, alerts.get_settings(db))
+        if target.path == "/api/inspect/summary":
+            with closing(sqlite3.connect(DB)) as db:
+                return self.reply(200, inspect_hub.summary(db))
         if target.path == "/api/agent":
             return self.reply(200, {"report_url": REPORT_URL, "download": BUNDLE.is_file()})
         if target.path == "/downloads/mysql-cmdb-agent.tar.gz":
@@ -134,7 +148,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.slow_action()
         if self.server.server_port == 8081 and self.path == "/api/slow/agent":
             return self.slow_action(reporter=True)
-        if self.server.server_port == 8080 and self.path in ("/api/agent/ssh", "/api/agent/config", "/api/metadata", "/api/host/delete"):
+        if self.server.server_port == 8080 and self.path in (
+                "/api/agent/ssh", "/api/agent/config", "/api/metadata", "/api/host/delete",
+                "/api/settings", "/api/settings/test-dingtalk", "/api/inspect/run"):
             return self.agent_action()
         if self.server.server_port != 8081 or self.path != "/api/report":
             return self.reply(404, {"error": "not found"})
@@ -155,8 +171,10 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError, TypeError, TimeoutError):
             return self.reply(400, {"error": "invalid report"})
         seen = int(time.time())
+        alert_cfg, alert_events = None, []
         with closing(sqlite3.connect(DB)) as db, db:
             db.execute("BEGIN IMMEDIATE")
+            prev = db.execute("SELECT payload FROM hosts WHERE id=?", (report["id"],)).fetchone()
             try:
                 assets.register(db, report, seen)
             except assets.AssetError:
@@ -165,7 +183,11 @@ class Handler(BaseHTTPRequestHandler):
             payload = json.dumps(report, allow_nan=False)
             db.execute("REPLACE INTO hosts VALUES (?, ?, ?)", (report["id"], seen, payload))
             db.execute("REPLACE INTO samples VALUES (?, ?, ?)", (report["id"], seen, payload))
-            db.execute("DELETE FROM samples WHERE seen < ?", (seen - RETENTION,))
+            alert_cfg, alert_events = alerts.evaluate_report(db, report, prev[0] if prev else None, seen)
+            keep = int(alert_cfg.get("retention_days", 7)) * 86400
+            db.execute("DELETE FROM samples WHERE seen < ?", (seen - keep,))
+        if alert_cfg:
+            alerts.notify(alert_cfg, alert_events)
         self.reply(200, {"ok": True})
 
     def slow_action(self, query=None, reporter=False):
@@ -242,11 +264,19 @@ class Handler(BaseHTTPRequestHandler):
             elif self.path == "/api/host/delete":
                 with closing(sqlite3.connect(DB)) as db, db:
                     result = assets.remove_host(db, data.get("id"))
+            elif self.path == "/api/settings":
+                with closing(sqlite3.connect(DB)) as db, db:
+                    result = alerts.save_settings(db, data)
+            elif self.path == "/api/settings/test-dingtalk":
+                with closing(sqlite3.connect(DB)) as db:
+                    result = alerts.test_dingtalk(db, data)
+            elif self.path == "/api/inspect/run":
+                result = inspect_hub.start_batch(DB)
             elif self.path == "/api/agent/config":
                 result = {"config": config(data.get("report_url", REPORT_URL), TOKEN.decode())}
             else:
                 result = ssh_action(data, TOKEN.decode())
-        except (DeployError, assets.AssetError) as error:
+        except (DeployError, assets.AssetError, alerts.AlertError) as error:
             return self.reply(422, {"error": str(error)})
         except (ValueError, TypeError, TimeoutError):
             return self.reply(400, {"error": "请求参数不正确。"})
@@ -266,7 +296,9 @@ if __name__ == "__main__":
         assets.setup(db)
         slow.setup(db)
         terminal.setup(db)
+        alerts.setup(db)
     Thread(target=terminal.cleanup, daemon=True).start()
+    Thread(target=alerts.offline_loop, args=(DB,), daemon=True).start()
     with ThreadingHTTPServer(("", 8080), Handler) as ui, ThreadingHTTPServer(("", 8081), Handler) as ingest:
         Thread(target=ingest.serve_forever, daemon=True).start()
         ui.serve_forever()

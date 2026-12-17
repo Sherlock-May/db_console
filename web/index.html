@@ -9,20 +9,49 @@
 <link rel="stylesheet" href="/slow.css">
 <link rel="stylesheet" href="/terminal.css">
 <body>
-<header class="mast">
-    <a class="brand" href="#" aria-label="MySQL CMDB 首页" title="MySQL CMDB"><span class="brand-mark"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v12a8 3 0 0 0 16 0V6M4 12a8 3 0 0 0 16 0"/></svg></span><span>DB Console</span></a>
-    <nav id="primary-nav" aria-label="主要导航"><a id="nav-assets" class="nav-link" href="#" aria-current="page" aria-label="数据库资产" title="数据库资产"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="7" rx="1"/><rect x="3" y="13" width="18" height="7" rx="1"/><path d="M7 7.5h.01M7 16.5h.01"/></svg><span>实例管理</span></a>
-    <a id="nav-agent" class="nav-link" href="#agent" aria-label="接入 Agent" title="接入 Agent"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-4-4 4 4 4-4M4 16v4h16v-4"/></svg><span>Agent 管理</span></a></nav>
-    <div class="mast-actions"><span class="refresh-time" id="updated" role="status"></span>
+<div class="app-shell" id="app-shell">
+  <aside class="app-rail" id="app-rail" aria-label="主导航">
+    <a class="rail-brand" href="#dashboard" title="DB Console">
+      <span class="brand-mark"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v12a8 3 0 0 0 16 0V6M4 12a8 3 0 0 0 16 0"/></svg></span>
+      <span class="rail-title">DB Console</span>
+    </a>
+    <nav class="rail-nav" id="primary-nav">
+      <div class="rail-group">概览与资产</div>
+      <a class="nav-link" data-nav="dashboard" href="#dashboard" title="工作台"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg><span class="rail-text">工作台</span></a>
+      <a class="nav-link" data-nav="instances" href="#instances" title="实例管理"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="7" rx="1.5"/><rect x="3" y="13" width="18" height="7" rx="1.5"/><path d="M7 7.5h.01M7 16.5h.01"/></svg><span class="rail-text">实例管理</span></a>
+
+      <div class="rail-group">监控与运维</div>
+      <a class="nav-link" data-nav="monitor-hub" href="#monitor-hub" title="监控中心"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l2.5-6 4 12 2.5-6H21"/></svg><span class="rail-text">监控中心</span></a>
+      <a class="nav-link" data-nav="alerts" href="#alerts" title="告警中心"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 8a6 6 0 1 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/></svg><span class="rail-text">告警中心</span><span class="rail-badge" id="alert-badge" hidden>0</span></a>
+      <a class="nav-link" data-nav="inspect-hub" href="#inspect-hub" title="智能巡检"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 4 6v6c0 5 3.5 8.5 8 9 4.5-.5 8-4 8-9V6l-8-3Z"/><path d="m9 12 2 2 4-4"/></svg><span class="rail-text">智能巡检</span></a>
+      <a class="nav-link" data-nav="backup" href="#backup" title="备份管理"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="5" rx="7" ry="2.5"/><path d="M5 5v6c0 1.4 3.1 2.5 7 2.5s7-1.1 7-2.5V5"/><path d="M5 11v6c0 1.4 3.1 2.5 7 2.5"/><path d="M16 18h5m-2.5-2.5L21 18l-2.5 2.5"/></svg><span class="rail-text">备份管理</span></a>
+
+      <div class="rail-group">平台管理</div>
+      <a class="nav-link" data-nav="agent" href="#agent" title="Agent 管理"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="m7 9 3 2.5L7 14m5 0h5"/></svg><span class="rail-text">Agent 管理</span></a>
+      <a class="nav-link" data-nav="settings" href="#settings" title="系统设置"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="2.2" fill="currentColor"/><circle cx="15" cy="17" r="2.2" fill="currentColor"/></svg><span class="rail-text">系统设置</span></a>
+    </nav>
+  </aside>
+  <button type="button" id="rail-shade" aria-label="关闭导航"></button>
+  <div class="app-stage">
+    <header class="mast">
+      <div class="mast-left">
+        <button type="button" class="icon-button" id="rail-toggle" aria-label="折叠侧边栏" title="折叠 / 展开侧边栏">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg>
+        </button>
+        <span class="mast-scope">MySQL</span><span class="mast-crumb" id="page-crumb">工作台</span>
+      </div>
+      <div class="mast-actions">
+        <span class="refresh-time" id="updated" role="status"></span>
         <details id="theme-menu" class="theme-menu"><summary class="button" aria-label="外观设置"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 4v16"/></svg><span>跟随系统</span></summary><div class="theme-options">
           <button type="button" data-theme-choice="system" aria-pressed="true">跟随系统</button><button type="button" data-theme-choice="light" aria-pressed="false">浅色</button><button type="button" data-theme-choice="dark" aria-pressed="false">深色</button>
         </div></details>
-        <button type="button" class="button primary" id="refresh" aria-label="刷新数据"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5m-4-3a8 8 0 0 1 13-3l2 6m-1 3a8 8 0 0 1-13 3l-2-6"/></svg><span>刷新数据</span></button>
+        <button type="button" class="button" id="refresh" aria-label="刷新数据"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5m-4-3a8 8 0 0 1 13-3l2 6m-1 3a8 8 0 0 1-13 3l-2-6"/></svg><span>刷新数据</span></button>
       </div>
     </header>
     <main>
-      <section id="inventory">
-        <div class="pagehead"><h1>实例总览</h1><a class="button primary" href="#agent">＋ 接入服务器</a></div>
+      <section id="dashboard" hidden></section>
+      <section id="inventory" hidden>
+        <div class="pagehead"><h1>实例管理</h1><a class="button primary" href="#agent">＋ 接入服务器</a></div>
         <div id="summary" aria-label="资产状态">正在读取资产…</div>
         <section class="panel" aria-labelledby="host-title">
           <div class="panel-head asset-toolbar">
@@ -49,8 +78,14 @@
         </section>
       </section>
       <section id="detail" hidden></section>
+      <section id="monitor-hub" hidden></section>
+      <section id="alerts" hidden></section>
+      <section id="inspect-hub" hidden></section>
+      <section id="settings" hidden></section>
+      <section id="placeholder" hidden></section>
       <section id="enrollment" hidden>
-        <div class="intro"><h1>接入 Linux 服务器</h1><p>将 Agent 安装到运行 MySQL 的服务器，使它自动上报主机和实例指标。</p></div>
+        <div class="intro"><h1>Agent 管理</h1><p>一键升级使用已配置的 SSH 密钥。</p></div>
+        <div id="agent-fleet" style="margin-bottom:16px"></div>
         <div class="enroll">
           <form class="panel enroll-pane" id="ssh-form">
             <h2><span class="step-mark" aria-hidden="true">›_</span>通过 SSH 安装</h2>
@@ -109,6 +144,8 @@ sudo journalctl -u mysql-cmdb-agent -n 20</pre>
         </div>
       </section>
     </main>
+  </div>
+</div>
 <script src="/monitor.js"></script>
 <script src="/enroll.js" defer></script>
 <script src="/slow.js" defer></script>
