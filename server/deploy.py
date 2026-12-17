@@ -5,6 +5,7 @@ import os
 import re
 import shlex
 import socket
+import tarfile
 from pathlib import Path
 from threading import BoundedSemaphore
 from urllib.parse import urlsplit
@@ -22,6 +23,26 @@ SLOT = BoundedSemaphore(1)
 
 class DeployError(Exception):
     pass
+
+
+def bundle_version():
+    try:
+        with tarfile.open(BUNDLE, "r:gz") as archive:
+            entry = archive.next()
+            if entry and entry.name == "VERSION" and entry.isfile() and entry.size <= 32:
+                value = archive.extractfile(entry).read().decode("ascii").strip()
+                if re.fullmatch(r"\d+\.\d+\.\d+", value):
+                    return value
+    except (OSError, EOFError, UnicodeError, tarfile.TarError):
+        pass
+    return None
+
+
+def check_upgrade(current, target):
+    if not target or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", str(current)):
+        raise DeployError("无法确认 Agent 版本，请检查安装包和主机上报。")
+    if tuple(map(int, current.split("."))) >= tuple(map(int, target.split("."))):
+        raise DeployError("主机版本已达到或超过安装包版本。")
 
 
 def address(value):
@@ -131,7 +152,7 @@ def authenticate(ssh, user, password, host, port, mode="auto"):
     return None
 
 
-def provision(ssh, privilege, contents, url):
+def provision(ssh, privilege, contents, url, target_version=None):
     if not BUNDLE.is_file():
         raise DeployError("安装包不可用，请先恢复 CMDB 的 Agent 安装包。")
     code, stage = run(ssh, "mktemp -d /tmp/mysql-cmdb-web.XXXXXXXX")
@@ -146,34 +167,43 @@ def provision(ssh, privilege, contents, url):
             raise DeployError("服务器无法解压 Agent 安装包。")
         # The binary verifies both Linux compatibility and CMDB access before installation.
         binary = target + "/bin/mysql-cmdb-agent"
-        if run(ssh, binary + " --version")[0]:
+        code, version = run(ssh, binary + " --version")
+        if code:
             raise DeployError("目标系统无法运行 Linux x86_64 Agent，请核对系统架构和内核。")
-        if run(ssh, binary + " --check " + shlex.quote(url) + " >/dev/null 2>&1")[0]:
+        if target_version and version != "mysql-cmdb-agent " + target_version:
+            raise DeployError("安装包与目标版本不一致，已中止升级。")
+        if contents and run(ssh, binary + " --check " + shlex.quote(url) + " >/dev/null 2>&1")[0]:
             raise DeployError("服务器无法访问上报地址。请检查路由、防火墙或填写可达的 CMDB 地址。")
         install = """
 set -eu
 umask 077
 cd "$1"
+if test "$2" = upgrade; then
+  test -s /etc/mysql-cmdb/agent.env
+fi
 sh install-agent.sh >/dev/null 2>&1
+if test "$2" = install; then
 env_file=$(mktemp /etc/mysql-cmdb/.agent-env.XXXXXXXX)
 trap 'rm -f "$env_file"' EXIT
 cat > "$env_file"
 if test -f /etc/mysql-cmdb/agent.env; then
-  sed -n '/^CMDB_HOST_ID=/p; /^CMDB_MYSQL_CNF=/p; /^CMDB_SLOW_LOG_DIRS=/p; /^CMDB_PROXY_LISTEN=/p; /^CMDB_PROXY_DIR=/p' /etc/mysql-cmdb/agent.env >> "$env_file"
+  sed -n '/^CMDB_HOST_ID=/p; /^CMDB_MYSQL_CNF=/p; /^CMDB_SLOW_LOG_DIRS=/p; /^CMDB_PROXY_LISTEN=/p; /^CMDB_PROXY_DIR=/p; /^CMDB_BACKUP_/p' /etc/mysql-cmdb/agent.env >> "$env_file"
 fi
 mv -f "$env_file" /etc/mysql-cmdb/agent.env
+fi
 systemctl enable mysql-cmdb-agent >/dev/null 2>&1
 systemctl restart mysql-cmdb-agent
 systemctl is-active --quiet mysql-cmdb-agent
 """
-        code, _ = run(ssh, privilege + "sh -c " + shlex.quote(install) + " cmdb " + target, contents, timeout=50)
+        mode = " install" if contents else " upgrade"
+        code, _ = run(ssh, privilege + "sh -c " + shlex.quote(install) + " cmdb " + target + mode, contents, timeout=50)
         if code:
             raise DeployError("安装或启动失败，请在服务器查看 mysql-cmdb-agent 的 systemd 日志。")
     finally:
         run(ssh, "rm -rf -- " + target)
 
 
-def ssh_action(data, token):
+def ssh_action(data, token, upgrade=None):
     action = data.get("action")
     if action not in ("check", "install"):
         raise DeployError("无效操作。")
@@ -192,7 +222,7 @@ def ssh_action(data, token):
         raise DeployError("无效的认证方式。")
     if mode == "password" and not password:
         raise DeployError("请输入 SSH 密码。")
-    url = report_url(data.get("report_url", REPORT_URL))
+    url = "" if upgrade else report_url(data.get("report_url", REPORT_URL))
     if not SLOT.acquire(blocking=False):
         raise DeployError("正在处理另一条 SSH 请求，请稍后重试。")
     try:
@@ -228,7 +258,10 @@ def ssh_action(data, token):
                 raise DeployError("服务器缺少命令：" + "、".join(missing.splitlines()) + "。")
             _, hostname = run(ssh, "hostname")
             if action == "install":
-                provision(ssh, privilege, config(url, token), url)
+                if upgrade and hostname != upgrade["hostname"]:
+                    raise DeployError("SSH 主机名与选中的主机不一致，已中止升级。")
+                provision(ssh, privilege, "" if upgrade else config(url, token), url,
+                          upgrade["version"] if upgrade else bundle_version())
             return {"state": "installed" if action == "install" else "ready",
                     "hostname": hostname, "method": method}
     except (OSError, EOFError, paramiko.SSHException):

@@ -81,10 +81,11 @@
       <section id="monitor-hub" hidden></section>
       <section id="alerts" hidden></section>
       <section id="inspect-hub" hidden></section>
+      <section id="backup" hidden></section>
       <section id="settings" hidden></section>
       <section id="placeholder" hidden></section>
       <section id="enrollment" hidden>
-        <div class="intro"><h1>Agent 管理</h1><p>一键升级使用已配置的 SSH 密钥。</p></div>
+        <div class="intro"><h1>Agent 管理</h1><p>每 15 秒刷新。升级使用 SSH 密钥，逐台重启 Agent 并核对上报版本。</p></div>
         <div id="agent-fleet" style="margin-bottom:16px"></div>
         <div class="enroll">
           <form class="panel enroll-pane" id="ssh-form">
@@ -150,6 +151,7 @@ sudo journalctl -u mysql-cmdb-agent -n 20</pre>
 <script src="/enroll.js" defer></script>
 <script src="/slow.js" defer></script>
 <script src="/terminal.js"></script>
+<script src="/backup.js" defer></script>
 <script src="/workspace.js"></script>
 </body>
 </html>

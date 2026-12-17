@@ -25,7 +25,7 @@ import (
 	"time"
 )
 
-const version = "2.1.1"
+const version = "2.2.0"
 
 type object = map[string]any
 
@@ -208,6 +208,7 @@ func run(ctx context.Context, once, dry bool) error {
 	id := fmt.Sprintf("%x", sha256.Sum256([]byte(identity)))[:32]
 	if !once && !dry {
 		go slowWorker(ctx, url, token, id, config)
+		go backupWorker(ctx, url, token, id, host)
 		if listen := os.Getenv("CMDB_PROXY_LISTEN"); listen != "" {
 			go func() {
 				if err := serveProxy(ctx, listen); err != nil && ctx.Err() == nil {
@@ -223,7 +224,7 @@ func run(ctx context.Context, once, dry bool) error {
 	defer ticker.Stop()
 	for {
 		payload := object{"hostname": host, "ip": hostIP(url), "id": id, "exporter": "node_exporter", "agent_runtime": "go", "agent_version": version,
-			"features": []string{"slow_log", "inspect_v2"}, "addresses": interfaceIPs()}
+			"features": []string{"slow_log", "inspect_v2", "backup_v1"}, "addresses": interfaceIPs(), "nas_mounts": detectNASMounts()}
 		if err := node.ensure(); err != nil {
 			payload["host_error"] = "node_exporter 无法启动"
 		} else if metrics, err := node.scrape(ctx, "/metrics"); err != nil {

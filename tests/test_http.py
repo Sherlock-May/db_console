@@ -40,7 +40,7 @@ class HttpIntegration(unittest.TestCase):
                 db.execute(f"INSERT INTO {table} VALUES(?,?,?)", (host, now-60, json.dumps(report)))
             db.commit()
             db.close()
-            proc = subprocess.Popen([sys.executable, "server.py"], cwd=ROOT,
+            proc = subprocess.Popen([sys.executable, "server/server.py"], cwd=ROOT,
                                     env=dict(os.environ, CMDB_TOKEN=token, CMDB_DB=path))
             try:
                 for _ in range(80):

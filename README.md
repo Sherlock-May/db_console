@@ -38,7 +38,15 @@ GRANT REPLICATION CLIENT ON *.* TO 'cmdb_monitor'@'localhost';
 
 Agent 每分钟发现本机 `mysqld` / `mariadbd` 的监听端点，并管理两个 exporter 子进程。exporter 用只允许 root 访问的 Unix Socket 对 Agent 提供指标。Agent 从 `node_exporter` 读取 CPU、内存、磁盘、负载、交换空间、网卡和块设备计数，并通过 `mysqld_exporter` 的多目标入口采集实例状态、InnoDB 与复制指标。平台按相邻采样计算 QPS、流量和其他速率。复制线程未运行或延迟值为空时，延迟显示未知。
 
-Agent 升级时保留现有凭据及采集数据。新版直接抓取 exporter，不需要 MySQL 客户端。InnoDB 额外采集项可能需要 `PROCESS` 权限，基础指标和标准异步复制依各版本的权限提供。已有 Prometheus 或 exporter 可以继续独立运行。
+### Agent 版本与升级
+
+2.2.0 包含 NAS 备份功能。平台读取下载包内的 VERSION 作为目标版本，与各主机最近上报的版本比较。旧包缺少 VERSION 时不开放一键升级。版本号只代表软件版本，备份还要求 Agent 支持备份并挂载可用的 NAS。
+
+在「Agent 管理」中先选一台测试主机验证，然后勾选其余待升级主机。使用平台 SSH 密钥以 root 连接 22 端口，保留原有 agent.env、MySQL 凭据和备份配置，重启 Agent。请避开备份和 SQL 代理会话。批量升级由当前页面逐台执行，保持标签页打开。平台只在同一主机重新上报目标版本后确认成功。等待超过 120 秒时请检查主机上报和 systemd 日志，超时不等于安装失败。
+
+发布新版本时先修改 `agent/main.go` 的版本，在 Linux x86_64 环境进入 agent 目录，运行 `sh package.sh /path/to/previous.tar.gz /tmp/mysql-cmdb-agent.tar.gz`。脚本从可信旧包复用 exporter，根据新二进制的 `--version` 生成 VERSION。将验证后的新包放到仓库根目录并重新创建平台容器。安装包被 Git 忽略，需要单独分发。
+
+新版直接抓取 exporter，不需要 MySQL 客户端。InnoDB 额外采集项可能需要 `PROCESS` 权限，基础指标和标准异步复制依各版本的权限提供。已有 Prometheus 或 exporter 可以继续独立运行。
 
 `mysql.cnf` 的 `[client]` 是默认采集账号。如果某个实例使用不同的账号，可添加 `[client.3306]` 等端口配置并填入该实例的 `user` 和 `password`。Agent 会在下一轮采集自动读取变更。修改 `agent.env` 后仍需重启服务。
 

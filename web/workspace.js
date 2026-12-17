@@ -756,34 +756,100 @@ async function renderInspectHub(){
     box.innerHTML=`<div class="pagehead"><h1>智能巡检</h1></div><section class="panel"><p class="empty warn">${esc(e.message)}</p></section>`
   }
 }
+let agentVersion='', upgrading=false, stopUpgrades=false
+const agentSelection=new Set(), upgradeStates=new Map()
+function compareAgent(current){
+  if(!agentVersion || !/^\d+\.\d+\.\d+$/.test(current))return null
+  const from=current.split('.').map(Number), to=agentVersion.split('.').map(Number)
+  return from[0]-to[0] || from[1]-to[1] || from[2]-to[2]
+}
+function canUpgrade(h){
+  return h.ip && online(h) && compareAgent(h.agent_version)<0
+}
 function renderAgentFleet(){
   const box=byId('agent-fleet')
-  if(!box)return
-  if(!hosts.length){box.innerHTML='';return}
-  box.innerHTML=block('已接入主机',
-    rowsTable(['主机名','IP','Agent 版本','状态','最后上报','操作'],hosts.map(h=>[
-      `<b>${esc(h.hostname)}</b>`,esc(h.ip||'—'),esc(h.agent_version||'未知'),hostStatus(h),esc(stamp(h.seen)),
-      h.ip?`<button type="button" class="button" data-upgrade-host="${esc(h.ip)}" data-upgrade-name="${esc(h.hostname)}">一键升级</button>`:'—'
-    ]))
-  )
-  box.querySelectorAll('[data-upgrade-host]').forEach(btnEl=>{
-    btnEl.onclick=async ()=>{
-      const hostIp=btnEl.dataset.upgradeHost, hname=btnEl.dataset.upgradeName
-      const url=byId('ssh-url')?.value?.trim()||''
-      btnEl.disabled=true;btnEl.textContent='升级中…'
-      try{
-        const res=await api('/api/agent/ssh',{action:'install',auth_mode:'key',host:hostIp,port:22,user:'root',password:'',report_url:url})
-        if(res.state==='installed'){
-          say(`已升级并重启 ${hname} (${hostIp}) 的 Agent`)
-          load(true)
-        }else{
-          byId('ssh-host').value=hostIp
-          say(res.message||'该主机未配置免密密钥，请使用下方 SSH 表单输入密码升级')
-        }
-      }catch(e){say('升级失败：'+e.message)}
-      finally{btnEl.disabled=false;btnEl.textContent='一键升级'}
-    }
+  const list=[...hosts].sort((a,b)=>a.hostname.localeCompare(b.hostname))
+  const eligible=list.filter(canUpgrade)
+  for(const id of agentSelection)if(!eligible.some(h=>h.id===id))agentSelection.delete(id)
+  const selection=eligible.filter(h=>agentSelection.has(h.id))
+  const rows=list.map(h=>{
+    const v=compareAgent(h.agent_version), state=upgradeStates.get(h.id)
+    const status=v===null?badge('版本未知'):v===0?badge('已是最新','ok'):v>0?badge('高于平台版本','blue'):badge('待升级','pause')
+    const disabled=upgrading||!canUpgrade(h)?'disabled':''
+    return [
+      `<input type="checkbox" data-pick="${esc(h.id)}" aria-label="选择 ${esc(h.hostname)}" ${agentSelection.has(h.id)?'checked':''} ${disabled}>`,
+      `<b>${esc(h.hostname)}</b><small class="agent-ip">${esc(h.ip)}</small>`,
+      hostStatus(h),esc(h.agent_version||'未知'),status,esc(stamp(h.seen)),
+      state?badge(state.label,state.tone)+(state.message?`<small class="agent-note">${esc(state.message)}</small>`:''):'—',
+      `<button class="button" data-upgrade-host="${esc(h.id)}" ${disabled}>一键升级</button>`
+    ]
   })
+  const all=eligible.length>0 && selection.length===eligible.length
+  const controls=upgrading?`<button class="button" id="agent-stop" ${stopUpgrades?'disabled':''}>${stopUpgrades?'正在停止排队':'停止后续升级'}</button>`:
+    `<label><input type="checkbox" id="agent-all" ${all?'checked':''} ${eligible.length?'':'disabled'}>全选可升级</label>
+     <button class="button primary" id="agent-batch" ${selection.length?'':'disabled'}>批量升级（${selection.length}）</button>`
+  box.innerHTML=`<section class="panel"><div class="panel-head">
+    <div class="flex"><h2>已接入主机（${list.length}）</h2>${agentVersion?badge('平台版本 '+agentVersion,'blue'):badge('安装包版本不可用','warn')}<span class="muted">可升级 ${eligible.length} 台</span></div>
+    <div class="flex">${controls}</div></div>
+    ${rowsTable(['选择','主机 / IP','状态','当前版本','版本对比','最后上报','本次升级','操作'],rows)}</section>`
+  box.onchange=e=>{
+    const id=e.target.dataset.pick
+    if(id)e.target.checked?agentSelection.add(id):agentSelection.delete(id)
+    if(e.target.id==='agent-all')eligible.forEach(h=>e.target.checked?agentSelection.add(h.id):agentSelection.delete(h.id))
+    renderAgentFleet()
+  }
+  box.onclick=e=>{
+    if(e.target.id==='agent-stop'){stopUpgrades=true;renderAgentFleet();return}
+    const id=e.target.dataset.upgradeHost
+    if(id||e.target.id==='agent-batch')upgradeAgents(id?eligible.filter(h=>h.id===id):selection)
+  }
+}
+async function upgradeAgents(list){
+  if(upgrading||!list.length)return
+  const version=agentVersion
+  const names=list.map(h=>h.hostname+' ('+h.ip+')').join('\n')
+  if(!confirm(`逐台升级到 ${version}，共 ${list.length} 台\n${names}\n\n使用 root SSH 密钥连接 22 端口。重启 Agent 会中断采集和代理会话，请避开备份。请保持页面打开。`))return
+  upgrading=true
+  stopUpgrades=false
+  const update=(h,label,tone='',message='')=>{
+    upgradeStates.set(h.id,{label,tone,message})
+    if(selected==='agent')renderAgentFleet()
+  }
+  let success=0
+  try{
+    for(const h of list)upgradeStates.set(h.id,{label:'排队中'})
+    for(const h of list){
+      if(stopUpgrades){update(h,'已取消');continue}
+      update(h,'升级中','blue')
+      try{
+        const res=await api('/api/agent/upgrade',{id:h.id,ip:h.ip,hostname:h.hostname,version})
+        if(res.state!=='waiting'||res.version!==version)throw Error('平台未确认目标版本')
+        update(h,'等待上报','blue')
+        const deadline=Date.now()+120000
+        let verified=false
+        while(Date.now()<deadline){
+          await new Promise(resolve=>setTimeout(resolve,3000))
+          const reports=await api('/api/hosts')
+          const current=reports.find(r=>r.id===h.id)
+          if(current && current.seen>=res.since && current.seen>h.seen && current.agent_version===version){
+            const local=hosts.find(r=>r.id===h.id)
+            if(local && local.seen<=current.seen)Object.assign(local,current)
+            verified=true
+            break
+          }
+        }
+        if(verified){
+          success++
+          agentSelection.delete(h.id)
+          update(h,'升级成功','ok')
+        }else update(h,'未确认','pause','120 秒内未收到目标版本，请检查上报')
+      }catch(err){update(h,'未完成','warn',err.message)}
+    }
+  }finally{
+    upgrading=false
+    say(`已核验 ${success} / ${list.length} 台升级成功`)
+    if(selected==='agent')load(true)
+  }
 }
 function renderPlaceholder(mode){
   const meta={
@@ -800,12 +866,12 @@ function render(force=false){
     'monitor-hub':byId('monitor-hub'),
     alerts:byId('alerts'),
     'inspect-hub':byId('inspect-hub'),
+    backup:byId('backup'),
     settings:byId('settings'),
-    agent:byId('enrollment'),
-    backup:byId('placeholder')
+    agent:byId('enrollment')
   }
   const isDetail=mode==='instance'||mode==='host'||(mode&&!sections[view])
-  for(const sec of [byId('dashboard'),inventory,detail,byId('monitor-hub'),byId('alerts'),byId('inspect-hub'),byId('settings'),byId('placeholder'),byId('enrollment')]){
+  for(const sec of [byId('dashboard'),inventory,detail,byId('monitor-hub'),byId('alerts'),byId('inspect-hub'),byId('backup'),byId('settings'),byId('placeholder'),byId('enrollment')]){
     sec.hidden=true
   }
   if(isDetail)detail.hidden=false
@@ -820,13 +886,13 @@ function render(force=false){
     'inspect-hub':'智能巡检',backup:'备份管理',agent:'Agent 管理',settings:'系统设置'
   }
   byId('page-crumb').textContent=isDetail?'实例详情':(crumbs[view]||'工作台')
-  const hideRefresh=view==='agent'||view==='settings'
+  const hideRefresh=view==='settings'
   byId('updated').hidden=byId('refresh').hidden=hideRefresh
   updateAlertBadge()
 
   if(view==='agent')return renderAgentFleet()
   if(view==='settings')return renderSettings(force)
-  if(view==='backup')return renderPlaceholder(view)
+  if(view==='backup')return window.backupUI?.mount(byId('backup'))
   if(view==='monitor-hub')return renderMonitorHub()
   if(view==='inspect-hub')return renderInspectHub()
   if(view==='dashboard')return renderDashboard()
@@ -878,6 +944,7 @@ function dispose(){
   hubResize?.disconnect();hubSeriesReq=null
   window.slowLog?.dispose()
   window.dbTerminal?.dispose()
+  window.backupUI?.dispose()
   monitor?.destroy();monitor=null
   clearInterval(inspector?.timer);inspector=null;screen=''
   clearTimeout(inspectPollTimer);inspectPollTimer=0
@@ -885,17 +952,19 @@ function dispose(){
 }
 function schedule(){
   clearTimeout(refreshTimer)
-  const delay=monitor?monitor.interval():30
-  if(!document.hidden&&selected!=='agent'&&delay)refreshTimer=setTimeout(()=>load(),delay*1000)
+  const delay=monitor?monitor.interval():selected==='agent'?15:30
+  if(!document.hidden&&delay)refreshTimer=setTimeout(()=>load(),delay*1000)
 }
 async function load(force=false){
   if(catalogRequest&&!force)return
   const request=catalogRequest={}
   if(force)byId('refresh').setAttribute('aria-busy','true')
   try{
-    const [data,al]=await Promise.all([api('/api/hosts'),api('/api/alerts').catch(()=>({failed:true}))])
+    const [data,al,info]=await Promise.all([api('/api/hosts'),api('/api/alerts').catch(()=>({failed:true})),
+      selected==='agent'?api('/api/agent').catch(()=>null):null])
     if(catalogRequest!==request)return
     hosts=data;alertData=al;loaded=true;catalog()
+    if(selected==='agent')agentVersion=info?.version||''
     await render(force)
     byId('updated').textContent='更新于 '+new Date().toLocaleTimeString('zh-CN',{hour12:false})
   }catch(e){
@@ -911,11 +980,12 @@ function route(){
   if(selected==='instances')lastScroll=scrollY
   dispose()
   selected=location.hash.slice(1)
-  if(loaded||selected==='settings')render()
+  if(selected==='agent'){if(loaded)render();load(true)}
+  else if(loaded||selected==='settings')render()
   else load()
   scrollTo(0,selected==='instances'?lastScroll:0)
   const [m]=selected.split('/')
-  const target=m==='agent'?byId('enrollment'):m==='settings'?byId('settings'):m==='alerts'?byId('alerts'):m==='monitor-hub'?byId('monitor-hub'):m==='inspect-hub'?byId('inspect-hub'):m==='instances'?inventory:(!m||m==='dashboard')?byId('dashboard'):(m==='backup'?byId('placeholder'):detail)
+  const target=m==='agent'?byId('enrollment'):m==='settings'?byId('settings'):m==='alerts'?byId('alerts'):m==='monitor-hub'?byId('monitor-hub'):m==='inspect-hub'?byId('inspect-hub'):m==='backup'?byId('backup'):m==='instances'?inventory:(!m||m==='dashboard')?byId('dashboard'):detail
   window.workspaceUI.enter(target)
   schedule()
 }

@@ -11,8 +11,9 @@ from pathlib import Path
 from threading import Thread
 from urllib.parse import parse_qs, urlsplit
 
-from deploy import BUNDLE, REPORT_URL, DeployError, config, ssh_action
+from deploy import BUNDLE, REPORT_URL, DeployError, bundle_version, check_upgrade, config, ssh_action
 import alerts
+import backup
 import inspect_hub
 import slow
 import assets
@@ -38,9 +39,35 @@ WORKSPACE = (WEB / "workspace.js").read_bytes()
 RETENTION = 7 * 86400
 
 
+def upgrade_agent(data):
+    target = bundle_version()
+    if not target or target != data.get("version"):
+        raise DeployError("安装包已变化或没有版本信息，请刷新后重试。")
+    host_id = data.get("id")
+    now = int(time.time())
+    with closing(sqlite3.connect(DB)) as db:
+        row = db.execute("SELECT seen,payload FROM hosts WHERE id=?", (host_id,)).fetchone()
+        if not row or now - row[0] >= 180:
+            raise DeployError("主机不存在或已离线。")
+        host = json.loads(row[1])
+        if not host.get("ip") or host["ip"] != data.get("ip") or host["hostname"] != data.get("hostname"):
+            raise DeployError("主机地址或名称有变化，请刷新后核对。")
+        check_upgrade(host.get("agent_version"), target)
+        if db.execute("SELECT 1 FROM backup_runs WHERE host=? AND status IN ('running','queued') AND started_at>?",
+                      (host_id, now-14400)).fetchone() or db.execute(
+                "SELECT 1 FROM slow_jobs WHERE host=? AND state IN ('running','queued') AND expires>?",
+                (host_id, now)).fetchone():
+            raise DeployError("主机有备份或诊断任务，请稍后再试。")
+    result = ssh_action({"action": "install", "host": host["ip"], "user": "root", "auth_mode": "key"},
+                        TOKEN.decode(), upgrade={"hostname": host["hostname"], "version": target})
+    if result["state"] != "installed":
+        raise DeployError("SSH 密钥登录失败，请检查 root 密钥或使用下方 SSH 安装表单。")
+    return {"state": "waiting", "version": target, "since": now}
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_request(self, code="-", size="-"):
-        if self.path == "/api/slow/agent" and code == 200:
+        if self.path in ("/api/slow/agent", "/api/backup/agent") and code == 200:
             return
         super().log_request(code, size)
 
@@ -68,7 +95,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(403, {"error": "invalid host"})
         if target.path == "/":
             return self.reply(200, PAGE, "text/html; charset=utf-8")
-        if target.path in ("/terminal.js", "/terminal.css"):
+        if target.path in ("/terminal.js", "/terminal.css", "/backup.js"):
             mime = "text/css" if target.path.endswith("css") else "text/javascript"
             return self.reply(200, (WEB / target.path[1:]).read_bytes(), mime+"; charset=utf-8")
         if target.path == "/workspace.js":
@@ -101,8 +128,11 @@ class Handler(BaseHTTPRequestHandler):
         if target.path == "/api/inspect/summary":
             with closing(sqlite3.connect(DB)) as db:
                 return self.reply(200, inspect_hub.summary(db))
+        if target.path == "/api/backup":
+            with closing(sqlite3.connect(DB)) as db:
+                return self.reply(200, backup.overview(db))
         if target.path == "/api/agent":
-            return self.reply(200, {"report_url": REPORT_URL, "download": BUNDLE.is_file()})
+            return self.reply(200, {"report_url": REPORT_URL, "download": BUNDLE.is_file(), "version": bundle_version()})
         if target.path == "/downloads/mysql-cmdb-agent.tar.gz":
             if not BUNDLE.is_file():
                 return self.reply(404, {"error": "安装包不可用"})
@@ -148,9 +178,12 @@ class Handler(BaseHTTPRequestHandler):
             return self.slow_action()
         if self.server.server_port == 8081 and self.path == "/api/slow/agent":
             return self.slow_action(reporter=True)
+        if self.server.server_port == 8081 and self.path == "/api/backup/agent":
+            return self.backup_agent_action()
         if self.server.server_port == 8080 and self.path in (
-                "/api/agent/ssh", "/api/agent/config", "/api/metadata", "/api/host/delete",
-                "/api/settings", "/api/settings/test-dingtalk", "/api/inspect/run"):
+                "/api/agent/ssh", "/api/agent/upgrade", "/api/agent/config", "/api/metadata", "/api/host/delete",
+                "/api/settings", "/api/settings/test-dingtalk", "/api/inspect/run",
+                "/api/backup/policy", "/api/backup/run"):
             return self.agent_action()
         if self.server.server_port != 8081 or self.path != "/api/report":
             return self.reply(404, {"error": "not found"})
@@ -272,14 +305,42 @@ class Handler(BaseHTTPRequestHandler):
                     result = alerts.test_dingtalk(db, data)
             elif self.path == "/api/inspect/run":
                 result = inspect_hub.start_batch(DB)
+            elif self.path == "/api/backup/policy":
+                with closing(sqlite3.connect(DB)) as db, db:
+                    result = backup.save_policy(db, data)
+            elif self.path == "/api/backup/run":
+                with closing(sqlite3.connect(DB)) as db, db:
+                    result = backup.trigger_manual(db, data)
             elif self.path == "/api/agent/config":
                 result = {"config": config(data.get("report_url", REPORT_URL), TOKEN.decode())}
+            elif self.path == "/api/agent/upgrade":
+                result = upgrade_agent(data)
             else:
                 result = ssh_action(data, TOKEN.decode())
-        except (DeployError, assets.AssetError, alerts.AlertError) as error:
+        except (DeployError, assets.AssetError, alerts.AlertError, backup.BackupError) as error:
             return self.reply(422, {"error": str(error)})
         except (ValueError, TypeError, TimeoutError):
             return self.reply(400, {"error": "请求参数不正确。"})
+        self.reply(200, result)
+
+    def backup_agent_action(self):
+        if not hmac.compare_digest(self.headers.get("Authorization", "").encode(), b"Bearer " + TOKEN):
+            return self.reply(401, {"error": "invalid token"})
+        self.connection.settimeout(10)
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            if not 0 < length <= 65536:
+                raise ValueError
+            body = json.loads(self.rfile.read(length))
+            if not isinstance(body, dict):
+                raise ValueError
+            with closing(sqlite3.connect(DB)) as db, db:
+                db.execute("BEGIN IMMEDIATE")
+                result = backup.agent_handle(db, body)
+        except backup.BackupError as error:
+            return self.reply(422, {"error": str(error)})
+        except (ValueError, TypeError, TimeoutError):
+            return self.reply(400, {"error": "invalid backup payload"})
         self.reply(200, result)
 
 
@@ -290,13 +351,14 @@ if __name__ == "__main__":
         db.execute("CREATE TABLE IF NOT EXISTS samples (id TEXT, seen INTEGER, payload TEXT, PRIMARY KEY (id, seen))")
         db.execute("CREATE INDEX IF NOT EXISTS samples_seen ON samples(seen)")
         if not db.execute("SELECT 1 FROM sqlite_master WHERE name='schema_migrations'").fetchone():
-            with closing(sqlite3.connect(DB + ".before-v2")) as backup:
-                db.backup(backup)
+            with closing(sqlite3.connect(DB + ".before-v2")) as snapshot:
+                db.backup(snapshot)
         db.execute("BEGIN IMMEDIATE")
         assets.setup(db)
         slow.setup(db)
         terminal.setup(db)
         alerts.setup(db)
+        backup.setup(db)
     Thread(target=terminal.cleanup, daemon=True).start()
     Thread(target=alerts.offline_loop, args=(DB,), daemon=True).start()
     with ThreadingHTTPServer(("", 8080), Handler) as ui, ThreadingHTTPServer(("", 8081), Handler) as ingest:

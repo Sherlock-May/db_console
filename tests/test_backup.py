@@ -1,0 +1,79 @@
+import json
+import sqlite3
+import unittest
+
+import alerts
+import assets
+import backup
+
+
+class BackupTest(unittest.TestCase):
+    def setUp(self):
+        self.db = sqlite3.connect(":memory:")
+        self.addCleanup(self.db.close)
+        self.db.execute("CREATE TABLE hosts (id TEXT PRIMARY KEY, seen INTEGER, payload TEXT)")
+        assets.setup(self.db)
+        alerts.setup(self.db)
+        backup.setup(self.db)
+        self.now = 1797400000
+        self.hid = "a" * 32
+        report = {
+            "id": self.hid, "hostname": "db-bk", "ip": "10.0.30.220",
+            "features": ["slow_log", "inspect_v2", "backup_v1"],
+            "nas_mounts": [{"path": "/mnt/smb", "fstype": "cifs", "free": 100 << 30, "total": 200 << 30}],
+            "instances": [{"port": 3306, "server_uuid": "22222222-2222-2222-2222-222222222222"}],
+        }
+        assets.register(self.db, report, self.now)
+        self.uid = report["instances"][0]["uid"]
+        self.db.execute("INSERT INTO hosts VALUES(?,?,?)", (self.hid, self.now, json.dumps(report)))
+
+    def test_policy_validation_and_xtrabackup_placeholder(self):
+        with self.assertRaises(backup.BackupError):
+            backup.save_policy(self.db, {"uid": self.uid, "engine": "xtrabackup", "nas_dir": "/mnt/smb/bk"}, self.now)
+        with self.assertRaises(backup.BackupError):
+            backup.save_policy(self.db, {"uid": self.uid, "nas_dir": "relative/path"}, self.now)
+        pol = backup.save_policy(self.db, {
+            "uid": self.uid, "enabled": True, "engine": "mysqldump",
+            "schedule_time": "02:30", "nas_dir": "/mnt/smb/mysql-backup/", "retain_days": 7,
+        }, self.now)
+        self.assertEqual(pol["nas_dir"], "/mnt/smb/mysql-backup")
+        self.assertTrue(pol["enabled"])
+
+    def test_nas_subdirectory(self):
+        pol = backup.save_policy(self.db, {"uid": self.uid, "enabled": True}, self.now)
+        self.assertEqual(pol["nas_dir"], "/mnt/smb/backup_mysql")
+        for path in ("/mnt/smb", "/mnt/smb/", "/mnt/smb2/data", "/mnt/smb/../tmp", "/mnt/smb/.", "/tmp"):
+            with self.subTest(path=path), self.assertRaises(backup.BackupError):
+                backup.save_policy(self.db, {"uid": self.uid, "nas_dir": path}, self.now)
+        mounts = {"nas_mounts": [{"path": "/mnt/smb"}, {"path": "/mnt/nas2"}]}
+        self.assertEqual(backup.validate_nas_dir(mounts, "/mnt/nas2/data/"), "/mnt/nas2/data")
+        report = json.loads(self.db.execute("SELECT payload FROM hosts").fetchone()[0])
+        report["nas_mounts"] = []
+        self.db.execute("UPDATE hosts SET payload=?", (json.dumps(report),))
+        with self.assertRaises(backup.BackupError):
+            backup.trigger_manual(self.db, {"uid": self.uid}, self.now)
+        pol["enabled"] = False
+        self.assertFalse(backup.save_policy(self.db, pol, self.now)["enabled"])
+
+    def test_manual_trigger_sync_report_and_overview(self):
+        backup.save_policy(self.db, {
+            "uid": self.uid, "enabled": True, "schedule_time": "02:30",
+            "nas_dir": "/mnt/smb/mysql-backup", "retain_days": 7,
+        }, self.now)
+        run = backup.trigger_manual(self.db, {"uid": self.uid}, self.now)
+        self.assertEqual(run["status"], "queued")
+        sync = backup.agent_handle(self.db, {"host": self.hid, "action": "sync"}, self.now + 5)
+        self.assertEqual(len(sync["policies"]), 1)
+        self.assertIsNotNone(sync["trigger"])
+        self.assertEqual(sync["trigger"]["id"], run["id"])
+        backup.agent_handle(self.db, {
+            "host": self.hid, "action": "report", "id": run["id"], "uid": self.uid,
+            "target": "db-bk (10.0.30.220:3306)", "trigger": "manual", "engine": "mysqldump",
+            "status": "success", "file_path": "/mnt/smb/mysql-backup/db-bk_10.0.30.220_3306/a.sql.gz",
+            "file_size": 1048576, "duration": 12, "started_at": self.now, "finished_at": self.now + 12,
+        }, self.now + 12)
+        ov = backup.overview(self.db, self.now + 15)
+        self.assertEqual(ov["report"]["enabled_plans"], 1)
+        self.assertEqual(ov["report"]["today_success"], 1)
+        self.assertEqual(ov["report"]["success_rate_7d"], 100.0)
+        self.assertEqual(ov["report"]["bytes_7d"], 1048576)
