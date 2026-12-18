@@ -183,8 +183,20 @@ func inferUniqueSchema(rawSQL string, tableSchemas map[string][]string) (string,
 	candidate := ""
 	ambiguous := false
 	_ = sqlparser.Walk(func(node sqlparser.SQLNode) (bool, error) {
-		tn, ok := node.(sqlparser.TableName)
-		if !ok || tn.IsEmpty() || !tn.Qualifier.IsEmpty() {
+		var tn sqlparser.TableName
+		switch n := node.(type) {
+		case *sqlparser.AliasedTableExpr:
+			t, ok := n.Expr.(sqlparser.TableName)
+			if !ok {
+				return true, nil
+			}
+			tn = t
+		case *sqlparser.Insert:
+			tn = n.Table
+		default:
+			return true, nil
+		}
+		if tn.IsEmpty() || !tn.Qualifier.IsEmpty() {
 			return true, nil
 		}
 		schemas := tableSchemas[strings.ToLower(tn.Name.String())]

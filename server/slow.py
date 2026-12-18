@@ -108,7 +108,12 @@ def agent(db, body, now):
     if not isinstance(host, str) or not re.fullmatch(r"[a-f0-9]{32}", host):
         raise SlowError("无效 Agent。")
     if action == "poll":
-        # Claim using a single write transaction; idle polling does not touch SQLite.
+        # Fast read check so idle polling does not acquire a write lock.
+        if not db.execute("""SELECT 1 FROM slow_jobs WHERE host=? AND state='queued' AND expires>?
+                             LIMIT 1""", (host, now)).fetchone():
+            return {"job": None}
+        if not db.in_transaction:
+            db.execute("BEGIN IMMEDIATE")
         task = db.execute("""SELECT id FROM slow_jobs WHERE host=? AND state='queued' AND expires>?
                               ORDER BY created LIMIT 1""", (host, now)).fetchone()
         if task and db.execute("""UPDATE slow_jobs SET state='running',stage='检查 MySQL 配置'
@@ -119,6 +124,8 @@ def agent(db, body, now):
             job["uuid"] = target[0] if target else ""
             return {"job": job}
         return {"job": None}
+    if not db.in_transaction:
+        db.execute("BEGIN IMMEDIATE")
     task = body.get("id")
     row = db.execute("SELECT state,expires FROM slow_jobs WHERE id=? AND host=?", (task, host)).fetchone()
     if not row or row[0] != "running" or row[1] <= now:

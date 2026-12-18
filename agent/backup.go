@@ -145,7 +145,7 @@ func backupTag(hostName, ip, endpoint string) string {
 	return strings.Join(parts, "_")
 }
 
-func cleanupOldBackups(dir string, retainDays int) int {
+func cleanupOldBackups(dir, tag string, retainDays int, keepName string) int {
 	if retainDays <= 0 {
 		return 0
 	}
@@ -154,14 +154,16 @@ func cleanupOldBackups(dir string, retainDays int) int {
 	if err != nil {
 		return 0
 	}
+	prefix := tag + "_"
 	removed := 0
 	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".sql.gz") {
+		name := e.Name()
+		if e.IsDir() || name == keepName || !strings.HasSuffix(name, ".sql.gz") || (tag != "" && !strings.HasPrefix(name, prefix)) {
 			continue
 		}
 		info, err := e.Info()
 		if err == nil && info.ModTime().Before(cutoff) {
-			if os.Remove(filepath.Join(dir, e.Name())) == nil {
+			if os.Remove(filepath.Join(dir, name)) == nil {
 				removed++
 			}
 		}
@@ -323,6 +325,10 @@ func runBackup(ctx context.Context, task backupTask, hostName, ip string) object
 	_, copyErr := io.Copy(gz, stdout)
 	gzErr := gz.Close()
 	closeErr := outFile.Close()
+	if copyErr != nil || gzErr != nil || closeErr != nil {
+		runCancel()
+		_ = stdout.Close()
+	}
 	waitErr := cmd.Wait()
 
 	if copyErr != nil || gzErr != nil || closeErr != nil || waitErr != nil {
@@ -349,7 +355,7 @@ func runBackup(ctx context.Context, task backupTask, hostName, ip string) object
 		return fail("无法重命名备份文件: "+err.Error(), "")
 	}
 
-	removed := cleanupOldBackups(subDir, task.RetainDays)
+	removed := cleanupOldBackups(subDir, tag, task.RetainDays, filepath.Base(finalPath))
 	now := time.Now().Unix()
 	note := fmt.Sprintf("NAS 挂载点 %s (%s) · 命令: %s · 清理过期备份 %d 份", mnt.Path, mnt.FSType, filepath.Base(dumpBin), removed)
 	if warn := strings.TrimSpace(stderr.String()); warn != "" {
@@ -427,7 +433,7 @@ func backupWorker(ctx context.Context, reportURL, token, hostID, hostName string
 				log.Printf("备份执行发生异常 panic task=%s: %v", task.ID, r)
 				_ = backupAPI(ctx, reportURL, token, object{
 					"action": "report", "host": hostID,
-					"id": task.ID, "uid": task.UID, "trigger_type": task.Trigger,
+					"id": task.ID, "uid": task.UID, "trigger": task.Trigger,
 					"engine": first(task.Engine, "mysqldump"), "status": "failed",
 					"file_path": "", "file_size": int64(0),
 					"duration":   int64(time.Now().Unix() - started),
@@ -448,6 +454,25 @@ func backupWorker(ctx context.Context, reportURL, token, hostID, hostName string
 		}
 	}
 
+	queue := make(chan backupTask, 16)
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case task := <-queue:
+				execute(task)
+			}
+		}
+	}()
+	enqueue := func(task backupTask) {
+		select {
+		case queue <- task:
+		default:
+			log.Printf("备份队列已满，跳过 task=%s uid=%s", task.ID, task.UID)
+		}
+	}
+
 	for {
 		select {
 		case <-ctx.Done():
@@ -463,7 +488,7 @@ func backupWorker(ctx context.Context, reportURL, token, hostID, hostName string
 					saveLocalPolicies(policies)
 				}
 				if reply.Trigger != nil {
-					go execute(*reply.Trigger)
+					enqueue(*reply.Trigger)
 				}
 			}
 		case <-schedTicker.C:
@@ -480,7 +505,7 @@ func backupWorker(ctx context.Context, reportURL, token, hostID, hostName string
 					Trigger: "schedule", Engine: first(pol.Engine, "mysqldump"),
 					NASDir: pol.NASDir, RetainDays: pol.RetainDays,
 				}
-				go execute(task)
+				enqueue(task)
 			}
 		}
 	}

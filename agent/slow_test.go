@@ -256,17 +256,44 @@ func TestProbePrevSchemaAndUniqueInfer(t *testing.T) {
 	tableSchemas := map[string][]string{
 		"hrmresource": {"fanwei"},
 		"orders":      {"db_a", "db_b"},
+		"a":           {"other_db_1", "other_db_2"},
 	}
-	if s, amb := inferUniqueSchema("select * from `HrmResource` where status in (1,2);", tableSchemas); s != "fanwei" || amb {
-		t.Fatalf("expected unique schema fanwei, got s=%q amb=%v", s, amb)
+	if s, amb := inferUniqueSchema("select a.*, 0 as isAdmin from `hrmresource` a order by a.id asc;", tableSchemas); s != "fanwei" || amb {
+		t.Fatalf("expected unique schema fanwei ignoring alias 'a', got s=%q amb=%v", s, amb)
 	}
 	if s, amb := inferUniqueSchema("select * from orders where id = 1;", tableSchemas); s != "" || !amb {
 		t.Fatalf("expected ambiguous for duplicate table orders, got s=%q amb=%v", s, amb)
+	}
+	if m := slowSchema.FindStringSubmatch("# Thread_id: 123  Schema:   Last_errno: 0"); m != nil {
+		t.Fatalf("expected empty Schema not to capture Last_errno:, got %v", m)
 	}
 	filtered := logSample{source: "FILE"}
 	filtered.add(logRow{client: "monitor[monitor] @ localhost [] Id: 1", raw: "SELECT 1;"})
 	filtered.add(logRow{client: "monitoring[monitoring] @ [10.0.0.2]", raw: "SELECT 2;"})
 	if len(filtered.rows) != 1 || filtered.rows[0].raw != "SELECT 2;" {
 		t.Fatalf("expected only monitor user filtered, got %+v", filtered.rows)
+	}
+}
+
+func TestBuildPlanCommaJoinAndNegationOps(t *testing.T) {
+	raw := "select a.mobile_phone from `ds-crm-master-3`.member_account a, `ds-crm-master-3`.customer c " +
+		"where a.code = c.code and c.name regexp '^[0-9]' and a.grade_code = 'G1' and c.id_card_type != 1 " +
+		"and c.id_card_number not like '%00%' and a.created_on < '2026-12-01' order by c.first_check_in_time limit 3"
+	stmt, err := sqlparser.Parse(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, ok := buildPlan(stmt, "ds-crm-master-0")
+	if !ok {
+		t.Fatalf("expected comma join + !=/not like/regexp to build safe EXPLAIN plan")
+	}
+	if len(plan.sources) != 2 {
+		t.Fatalf("expected 2 sources, got %d", len(plan.sources))
+	}
+	if !contains(plan.sources[0].shape.equal, "code") || !contains(plan.sources[0].shape.equal, "grade_code") {
+		t.Fatalf("expected positive equal cols on member_account, got %v", plan.sources[0].shape.equal)
+	}
+	if contains(plan.sources[1].shape.equal, "id_card_type") || contains(plan.sources[1].shape.equal, "name") {
+		t.Fatalf("negation/regexp cols must not enter shape.equal: %v", plan.sources[1].shape.equal)
 	}
 }

@@ -57,8 +57,8 @@ const rowsTable=(names,rows)=>rows.length?'<div class="scroll">'+table(names,row
 const kv=values=>'<dl class="kv">'+Object.entries(values).map(([k,v])=>v&&typeof v==='object'&&'rawLabel' in v
   ? `<div><dt>${v.rawLabel}</dt><dd>${esc(v.val||'—')}</dd></div>`
   : `<div><dt>${esc(k)}</dt><dd>${esc(v||'—')}</dd></div>`).join('')+'</dl>'
-const btn=(action,name,cls='')=>`<button class="button ${cls}" data-act="${action}">${name}</button>`
-const nodeLink=(r,tab='overview')=>'#instance/'+r.i.uid+'/'+tab
+const btn=(action,name,cls='')=>`<button class="button ${cls}" data-act="${esc(action)}">${name}</button>`
+const nodeLink=(r,tab='overview')=>'#instance/'+encodeURIComponent(r.i.uid)+'/'+tab
 const toast=document.createElement('div')
 toast.className='toast';toast.hidden=true;toast.role='status';document.body.append(toast)
 let toastTimer
@@ -134,10 +134,10 @@ function showList(){
   for(const id of ['columns','batch','asset-sort'])byId(id).hidden=hostMode
   const cols=columns.map((_,i)=>i).filter(i=>!hidden.has(i))
   const titles=hostMode?['主机名','IP','状态','实例数','CPU','内存','根盘','Agent','最后上报','操作']:cols.map(n=>n===12?'操作':`<button data-order="${n}">${columns[n]} ${n===order?(direction>0?'↑':'↓'):''}</button>`)
-  const data=hostMode?slice.map(h=>[`<a href="#host/${h.id}">${esc(h.hostname)}</a>`,esc(h.ip),hostStatus(h),h.instances.length,meter(h.cpu,'CPU'),meter(h.memory?.percent,'内存'),meter(h.disks?.find(d=>d.path==='/')?.percent,'根盘'),esc(h.agent_version),stamp(h.seen),`<div class="ops">${btn('delhost/'+h.id,'移除')}</div>`]):
+  const data=hostMode?slice.map(h=>[`<a href="#host/${encodeURIComponent(h.id)}">${esc(h.hostname)}</a>`,esc(h.ip),hostStatus(h),h.instances.length,meter(h.cpu,'CPU'),meter(h.memory?.percent,'内存'),meter(h.disks?.find(d=>d.path==='/')?.percent,'根盘'),esc(h.agent_version),stamp(h.seen),`<div class="ops">${btn('delhost/'+h.id,'移除')}</div>`]):
     slice.map(r=>{
       const {h,i,state}=r,m=i.meta
-      const identity=i.uid?`<input type="checkbox" aria-label="选择 ${esc(addr(r))}" data-uid="${i.uid}" ${chosen.has(i.uid)?'checked':''}><a href="${nodeLink(r)}"><b>${esc(label(r))}</b><small>${esc(addr(r))}</small></a>`:esc(addr(r))
+      const identity=i.uid?`<input type="checkbox" aria-label="选择 ${esc(addr(r))}" data-uid="${esc(i.uid)}" ${chosen.has(i.uid)?'checked':''}><a href="${nodeLink(r)}"><b>${esc(label(r))}</b><small>${esc(addr(r))}</small></a>`:esc(addr(r))
       const cells=[`<div class="identity">${identity}</div>`,m.environment?badge(esc(m.environment),m.environment==='生产'?'pause':'blue'):'—',esc(m.business||'—'),r.role,badge(...state),esc(i.version),esc(i.status?.Threads_connected)+' / '+esc(i.max_connections),meter(h.cpu,'CPU'),meter(h.memory?.percent,'内存'),meter(disk(r),'数据盘'),esc(m.owner||'—'),stamp(h.seen),i.uid?`<div class="ops"><a href="${nodeLink(r,'monitor')}">监控</a><a href="${nodeLink(r,'slow')}">慢日志</a>${btn('edit/'+i.uid,'编辑')}</div>`:'请核验身份']
       return cols.map(n=>cells[n])
     })
@@ -637,12 +637,13 @@ async function loadHubSeries(){
       const pts=[]
       for(let k=0;k<samples.length;k++){
         const cur=samples[k]
-        const inst=(cur.instances||[]).find(x=>x.uid===r.i.uid||String(x.port)===String(r.i.port))
+        const matchInst=x=>(r.i.uid&&x.uid)?x.uid===r.i.uid:(r.i.port!=null&&String(x.port)===String(r.i.port))
+        const inst=(cur.instances||[]).find(matchInst)
         let v=NaN
         if(metric.val)v=metric.val(cur,inst)??NaN
         else if(metric.rate&&k>0){
           const prev=samples[k-1]
-          const pinst=(prev.instances||[]).find(x=>x.uid===r.i.uid||String(x.port)===String(r.i.port))
+          const pinst=(prev.instances||[]).find(matchInst)
           const dt=cur.seen-prev.seen
           v=metric.rate(hubMetric==='io'?prev:pinst,hubMetric==='io'?cur:inst,dt)
         }
@@ -715,12 +716,14 @@ function renderMonitorHub(){
   byId('hub-sort').onchange=e=>{hubSort=e.target.value;renderMonitorHub()}
   loadHubSeries()
 }
+let inspectReqId=0
 async function renderInspectHub(){
   clearTimeout(inspectPollTimer)
+  const req=++inspectReqId
   const box=byId('inspect-hub')
   try{
     const data=await api('/api/inspect/summary')
-    if(selected.split('/')[0]!=='inspect-hub')return
+    if(req!==inspectReqId||selected.split('/')[0]!=='inspect-hub')return
     const s=data.summary||{instances:0,critical:0,warning:0,info:0}
     const job=data.job||{}
     const list=(data.findings||[]).filter(f=>inspectFilter==='all'||f.severity===inspectFilter)
@@ -751,8 +754,10 @@ async function renderInspectHub(){
       try{await api('/api/inspect/run',{});say('已启动全量排队巡检');renderInspectHub()}
       catch(e){say(e.message)}
     }
+    clearTimeout(inspectPollTimer)
     if(job.running)inspectPollTimer=setTimeout(renderInspectHub,1500)
   }catch(e){
+    if(req!==inspectReqId||selected.split('/')[0]!=='inspect-hub')return
     box.innerHTML=`<div class="pagehead"><h1>智能巡检</h1></div><section class="panel"><p class="empty warn">${esc(e.message)}</p></section>`
   }
 }
@@ -789,7 +794,7 @@ function renderAgentFleet(){
     `<label><input type="checkbox" id="agent-all" ${all?'checked':''} ${eligible.length?'':'disabled'}>全选可升级</label>
      <button class="button primary" id="agent-batch" ${selection.length?'':'disabled'}>批量升级（${selection.length}）</button>`
   box.innerHTML=`<section class="panel"><div class="panel-head">
-    <div class="flex"><h2>已接入主机（${list.length}）</h2>${agentVersion?badge('平台版本 '+agentVersion,'blue'):badge('安装包版本不可用','warn')}<span class="muted">可升级 ${eligible.length} 台</span></div>
+    <div class="flex"><h2>已接入主机（${list.length}）</h2>${agentVersion?badge('平台版本 '+esc(agentVersion),'blue'):badge('安装包版本不可用','warn')}<span class="muted">可升级 ${eligible.length} 台</span></div>
     <div class="flex">${controls}</div></div>
     ${rowsTable(['选择','主机 / IP','状态','当前版本','版本对比','最后上报','本次升级','操作'],rows)}</section>`
   box.onchange=e=>{

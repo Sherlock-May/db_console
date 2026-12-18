@@ -36,6 +36,16 @@ TIMEOUT = 30
 LIMIT = 1000
 
 
+def drop_uids(uids):
+    if not uids:
+        return
+    uid_set = set(uids)
+    with guard:
+        dead = [links.pop(k) for k, v in list(links.items()) if v.uid in uid_set]
+    for link in dead:
+        link.abort()
+
+
 def target_info(db, uid):
     row = db.execute("""SELECT i.endpoint,i.uuid,h.payload,h.seen,m.payload FROM instances i
         JOIN hosts h ON i.host=h.id LEFT JOIN instance_metadata m ON i.uid=m.uid

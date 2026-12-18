@@ -117,10 +117,8 @@ class Handler(BaseHTTPRequestHandler):
         if target.path == "/api/slow":
             return self.slow_action(query=parse_qs(target.query))
         if target.path == "/api/alerts":
-            with closing(sqlite3.connect(DB)) as db, db:
-                db.execute("BEGIN IMMEDIATE")
-                cfg, events, data = alerts.snapshot(db, int(time.time()))
-            alerts.notify(cfg, events)
+            with closing(sqlite3.connect(DB)) as db:
+                _, _, data = alerts.snapshot(db, int(time.time()))
             return self.reply(200, data)
         if target.path == "/api/settings":
             with closing(sqlite3.connect(DB)) as db:
@@ -293,12 +291,15 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError
             if self.path == "/api/metadata":
                 with closing(sqlite3.connect(DB)) as db, db:
+                    db.execute("BEGIN IMMEDIATE")
                     result = assets.update(db, data)
             elif self.path == "/api/host/delete":
                 with closing(sqlite3.connect(DB)) as db, db:
+                    db.execute("BEGIN IMMEDIATE")
                     result = assets.remove_host(db, data.get("id"))
             elif self.path == "/api/settings":
                 with closing(sqlite3.connect(DB)) as db, db:
+                    db.execute("BEGIN IMMEDIATE")
                     result = alerts.save_settings(db, data)
             elif self.path == "/api/settings/test-dingtalk":
                 with closing(sqlite3.connect(DB)) as db:
@@ -307,9 +308,11 @@ class Handler(BaseHTTPRequestHandler):
                 result = inspect_hub.start_batch(DB)
             elif self.path == "/api/backup/policy":
                 with closing(sqlite3.connect(DB)) as db, db:
+                    db.execute("BEGIN IMMEDIATE")
                     result = backup.save_policy(db, data)
             elif self.path == "/api/backup/run":
                 with closing(sqlite3.connect(DB)) as db, db:
+                    db.execute("BEGIN IMMEDIATE")
                     result = backup.trigger_manual(db, data)
             elif self.path == "/api/agent/config":
                 result = {"config": config(data.get("report_url", REPORT_URL), TOKEN.decode())}

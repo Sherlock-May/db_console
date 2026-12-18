@@ -299,7 +299,8 @@
             `<div class="bk-actions">${link('edit',it.uid,'配置计划')}<button class="button" data-bk-run="${esc(it.uid)}"${why?' disabled title="'+why+'"':''}>立即备份</button></div>`]
         })) + '</section>'
     } else {
-      const filtered = runs.filter(r => (!todayOnly || new Date((r.started_at+28800)*1000).toISOString().slice(0,10)===report.daily.at(-1).day) && (!filterUid || r.uid === filterUid) &&
+      const todayDay = report.daily?.at(-1)?.day || new Date(Date.now()+28800000).toISOString().slice(0,10)
+      const filtered = runs.filter(r => (!todayOnly || new Date((r.started_at+28800)*1000).toISOString().slice(0,10)===todayDay) && (!filterUid || r.uid === filterUid) &&
         (!filterStatus || r.status === filterStatus) && (!filterTrigger || r.trigger === filterTrigger))
       const select = (id, label, value, opts) => `<select id="bk-f-${id}" aria-label="${label}"><option value="">全部${label}</option>${opts.map(([k,v])=>`<option value="${esc(k)}"${value===k?' selected':''}>${esc(v)}</option>`).join('')}</select>`
       const targets = new Map([...runs,...instances].map(it=>[it.uid,it.target]))

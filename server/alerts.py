@@ -314,8 +314,11 @@ def evaluate_report(db, report, prev_payload, now):
         except ValueError:
             pass
 
+    active_uids = set()
     for inst in report.get("instances") or []:
         uid = inst.get("uid") or ""
+        if uid:
+            active_uids.add(uid)
         ep = assets.endpoint(inst) or str(inst.get("port") or "")
         target = f"{hname} ({hip}:{ep})" if hip and ep else (f"{hname}:{ep}" if ep else host_label)
         tkey = uid or f"{hid}:{ep}"
@@ -383,6 +386,9 @@ def evaluate_report(db, report, prev_payload, now):
             if ev:
                 events.append(ev)
 
+    for sid, suid in db.execute("SELECT id, uid FROM alert_states WHERE host=? AND uid!=''", (hid,)).fetchall():
+        if suid not in active_uids:
+            db.execute("DELETE FROM alert_states WHERE id=?", (sid,))
     db.execute("DELETE FROM alert_events WHERE created < ?", (now - 30 * 86400,))
     return cfg, events
 
@@ -419,7 +425,7 @@ def notify(cfg, events):
 
 
 def snapshot(db, now):
-    cfg, events = evaluate_offline(db, now)
+    cfg = get_settings(db)
     active = []
     for row in db.execute(
         "SELECT id,host,uid,target,rule,severity,hits,message,value,first_at,last_at "
@@ -446,7 +452,7 @@ def snapshot(db, now):
         })
     crit = sum(1 for a in active if a["severity"] == "critical")
     warn = len(active) - crit
-    return cfg, events, {
+    return cfg, [], {
         "active": active,
         "events": history,
         "summary": {"firing": len(active), "critical": crit, "warning": warn},

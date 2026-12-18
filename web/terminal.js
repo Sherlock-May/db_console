@@ -135,7 +135,7 @@ window.dbTerminal=(()=>{
         <div class="cli-screen" id="cli-screen">
           <pre class="cli-out" id="cli-out">${esc(banner)}</pre>
           <div class="cli-input-row">
-            <span class="cli-prompt" id="cli-prompt">${promptText()}</span>
+            <span class="cli-prompt" id="cli-prompt">${esc(promptText())}</span>
             <textarea id="cli-cmd" rows="1" spellcheck="false" autocomplete="off" autocapitalize="off" aria-label="MySQL 命令行输入"></textarea>
           </div>
         </div>

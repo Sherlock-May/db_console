@@ -62,12 +62,21 @@ class AlertsTest(unittest.TestCase):
         self.assertTrue(all(e["action"] == "resolved" for e in ev4))
 
     def test_offline_detection(self):
-        alerts.save_settings(self.db, {"offline_minutes": 3, "consecutive": 1})
+        alerts.save_settings(self.db, {"offline_minutes": 3, "consecutive": 2})
         hid = "b" * 32
         self.db.execute("INSERT INTO hosts VALUES(?,?,?)", (hid, 1000, json.dumps({"hostname": "db-02", "ip": "10.0.0.2"})))
-        _, evs, snap = alerts.snapshot(self.db, 1300)
-        self.assertEqual(len(evs), 1)
-        self.assertEqual(evs[0]["rule"], "host_offline")
+        # Repeated read-only snapshot calls must not advance debounce hits
+        for _ in range(3):
+            _, evs0, snap0 = alerts.snapshot(self.db, 1300)
+            self.assertEqual(evs0, [])
+            self.assertEqual(snap0["summary"]["firing"], 0)
+        # Background offline_loop calls evaluate_offline twice -> fires on 2nd hit
+        _, evs1 = alerts.evaluate_offline(self.db, 1300)
+        self.assertEqual(evs1, [])
+        _, evs2 = alerts.evaluate_offline(self.db, 1330)
+        self.assertEqual(len(evs2), 1)
+        self.assertEqual(evs2[0]["rule"], "host_offline")
+        _, _, snap = alerts.snapshot(self.db, 1330)
         self.assertEqual(snap["summary"]["firing"], 1)
 
     def test_signed_url(self):

@@ -47,7 +47,7 @@ func asSelect(stmt p.Statement) (*p.Select, bool) {
 func buildPlan(stmt p.Statement, schema string) (compiled, bool) {
 	s, write := asSelect(stmt)
 	c := compiled{write: write}
-	if s == nil || len(s.From) != 1 || s.Lock != "" || s.Distinct != "" || s.Hints != "" || s.Cache != "" || s.Having != nil || len(s.Comments) > 0 {
+	if s == nil || len(s.From) == 0 || len(s.From) > 6 || s.Lock != "" || s.Distinct != "" || s.Hints != "" || s.Cache != "" || s.Having != nil || len(s.Comments) > 0 {
 		return c, false
 	}
 	aliases := map[string]*source{}
@@ -73,8 +73,10 @@ func buildPlan(stmt p.Statement, schema string) (compiled, bool) {
 		}
 		return false
 	}
-	if !collect(s.From[0]) {
-		return c, false
+	for _, tbl := range s.From {
+		if !collect(tbl) {
+			return c, false
+		}
 	}
 	valid := true
 	unique := func(list *[]string, v string) {
@@ -139,7 +141,7 @@ func buildPlan(stmt p.Statement, schema string) (compiled, bool) {
 			}
 			field, src, name := col(n.Left)
 			switch n.Operator {
-			case p.InStr:
+			case p.InStr, p.NotInStr:
 				list, ok := n.Right.(p.ValTuple)
 				if !ok || len(list) == 0 || len(list) > 256 {
 					valid = false
@@ -149,8 +151,16 @@ func buildPlan(stmt p.Statement, schema string) (compiled, bool) {
 				for _, v := range list {
 					holders = append(holders, param(v))
 				}
-				unique(&src.shape.equal, name)
-				return field + " IN (" + strings.Join(holders, ", ") + ")"
+				if n.Operator == p.InStr {
+					unique(&src.shape.equal, name)
+				}
+				return field + " " + strings.ToUpper(n.Operator) + " (" + strings.Join(holders, ", ") + ")"
+			case "!=", "<>", p.LikeStr, p.NotLikeStr, p.RegexpStr, p.NotRegexpStr:
+				if _, ok := n.Right.(*p.ColName); ok {
+					rhs, _, _ := col(n.Right)
+					return field + " " + strings.ToUpper(n.Operator) + " " + rhs
+				}
+				return field + " " + strings.ToUpper(n.Operator) + " " + param(n.Right)
 			case "=", "<", ">", "<=", ">=":
 				if n.Operator == "=" {
 					unique(&src.shape.equal, name)
@@ -248,7 +258,11 @@ func buildPlan(stmt p.Statement, schema string) (compiled, bool) {
 			return c, false
 		}
 	}
-	c.query = "EXPLAIN FORMAT=JSON SELECT " + strings.Join(fields, ", ") + " FROM " + from(s.From[0])
+	fromParts := make([]string, 0, len(s.From))
+	for _, tbl := range s.From {
+		fromParts = append(fromParts, from(tbl))
+	}
+	c.query = "EXPLAIN FORMAT=JSON SELECT " + strings.Join(fields, ", ") + " FROM " + strings.Join(fromParts, ", ")
 	if s.Where != nil {
 		c.query += " WHERE " + predicate(s.Where.Expr)
 	}

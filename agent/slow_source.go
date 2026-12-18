@@ -343,7 +343,7 @@ func scanSlowFile(ctx context.Context, file *os.File, zipped bool, budget int64,
 }
 
 var slowHeader = regexp.MustCompile(`(?i)^#\s*Query_time:\s*([0-9.]+)\s+Lock_time:\s*([0-9.]+)\s+Rows_sent:\s*([0-9]+)\s+Rows_examined:\s*([0-9]+)`)
-var slowSchema = regexp.MustCompile(`(?i)\bSchema:\s*([^\s]+)`)
+var slowSchema = regexp.MustCompile(`(?i)\bSchema:[ \t]+([^\s:]+)(?:[ \t]|$)`)
 var slowTimestamp = regexp.MustCompile(`(?i)^SET\s+timestamp\s*=\s*([0-9]+)(?:\.[0-9]+)?;`)
 
 func logTime(value string, loc *time.Location) int64 {

@@ -3,12 +3,52 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"syscall"
+	"time"
 )
+
+var (
+	statfsMu       sync.Mutex
+	statfsInflight = map[string]bool{}
+)
+
+func statfsWithTimeout(mp string, timeout time.Duration) (syscall.Statfs_t, error) {
+	statfsMu.Lock()
+	if statfsInflight[mp] {
+		statfsMu.Unlock()
+		return syscall.Statfs_t{}, errors.New("statfs busy")
+	}
+	statfsInflight[mp] = true
+	statfsMu.Unlock()
+
+	type res struct {
+		st  syscall.Statfs_t
+		err error
+	}
+	ch := make(chan res, 1)
+	go func() {
+		var st syscall.Statfs_t
+		err := syscall.Statfs(mp, &st)
+		statfsMu.Lock()
+		delete(statfsInflight, mp)
+		statfsMu.Unlock()
+		ch <- res{st, err}
+	}()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case r := <-ch:
+		return r.st, r.err
+	case <-timer.C:
+		return syscall.Statfs_t{}, errors.New("statfs timeout")
+	}
+}
 
 type nasMount struct {
 	Device  string  `json:"device"`
@@ -55,8 +95,8 @@ func detectNASMounts() []nasMount {
 			continue
 		}
 		seen[mp] = true
-		var st syscall.Statfs_t
-		if syscall.Statfs(mp, &st) != nil {
+		st, err := statfsWithTimeout(mp, 3*time.Second)
+		if err != nil {
 			continue
 		}
 		total := st.Blocks * uint64(st.Bsize)
@@ -78,23 +118,59 @@ func detectNASMounts() []nasMount {
 	return out
 }
 
+func resolveTargetPath(targetDir string) string {
+	clean := filepath.Clean(targetDir)
+	if resolved, err := filepath.EvalSymlinks(clean); err == nil {
+		return resolved
+	}
+	// Resolve deepest existing ancestor if leaf subdir has not been created yet.
+	cur := clean
+	var tail []string
+	for cur != "/" && cur != "." {
+		tail = append([]string{filepath.Base(cur)}, tail...)
+		parent := filepath.Dir(cur)
+		if resolved, err := filepath.EvalSymlinks(parent); err == nil {
+			return filepath.Join(append([]string{resolved}, tail...)...)
+		}
+		if parent == cur {
+			break
+		}
+		cur = parent
+	}
+	return clean
+}
+
 // matchNASMount checks /proc/mounts and returns the longest matching writable network mount for targetDir.
 func matchNASMount(targetDir string) (nasMount, bool) {
-	clean := filepath.Clean(targetDir)
+	clean := resolveTargetPath(targetDir)
 	if !filepath.IsAbs(clean) || clean == "/" {
 		return nasMount{}, false
 	}
-	mounts := detectNASMounts()
-	var best nasMount
-	matched := false
-	for _, m := range mounts {
-		mp := filepath.Clean(m.Path)
-		if clean == mp || strings.HasPrefix(clean, mp+string(os.PathSeparator)) {
-			if !matched || len(mp) > len(best.Path) {
-				best = m
-				matched = true
+	raw, err := os.ReadFile("/proc/mounts")
+	if err != nil {
+		return nasMount{}, false
+	}
+	// Find the deepest mount point (including local FS) to prevent local overmount/submount bypass.
+	bestPath, bestFS, bestOpts := "", "", ""
+	for _, line := range strings.Split(string(raw), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 4 {
+			continue
+		}
+		mp := filepath.Clean(strings.ReplaceAll(fields[1], `\040`, " "))
+		if clean == mp || mp == "/" || strings.HasPrefix(clean, mp+string(os.PathSeparator)) {
+			if len(mp) >= len(bestPath) {
+				bestPath, bestFS, bestOpts = mp, fields[2], fields[3]
 			}
 		}
 	}
-	return best, matched
+	if bestPath == "" || !isNetworkFS(bestFS) || hasReadOnlyOpt(bestOpts) {
+		return nasMount{}, false
+	}
+	for _, m := range detectNASMounts() {
+		if filepath.Clean(m.Path) == bestPath {
+			return m, true
+		}
+	}
+	return nasMount{}, false
 }

@@ -148,21 +148,32 @@ def summary(db, now=None):
 
 
 def start_batch(db_path):
+    now = int(time.time())
     with _lock:
         if _state["running"]:
             return dict(_state)
-    now = int(time.time())
+        _state.update({
+            "running": True, "total": 0, "done": 0,
+            "current": "正在准备巡检队列…", "started": now, "finished": 0, "errors": [],
+        })
     targets = []
-    with closing(sqlite3.connect(db_path)) as db:
-        rows = db.execute("SELECT seen, payload FROM hosts ORDER BY seen DESC").fetchall()
-        for h in assets.catalog(db, rows):
-            if now - (h.get("seen") or 0) >= 180 or "inspect_v2" not in (h.get("features") or []):
-                continue
-            for inst in h.get("instances") or []:
-                if inst.get("uid") and not inst.get("error"):
-                    ep = assets.endpoint(inst)
-                    if ep:
-                        targets.append((h["id"], h.get("hostname") or h["id"][:8], ep, inst["uid"]))
+    try:
+        with closing(sqlite3.connect(db_path)) as db:
+            rows = db.execute("SELECT seen, payload FROM hosts ORDER BY seen DESC").fetchall()
+            for h in assets.catalog(db, rows):
+                if now - (h.get("seen") or 0) >= 180 or "inspect_v2" not in (h.get("features") or []):
+                    continue
+                for inst in h.get("instances") or []:
+                    if inst.get("uid") and not inst.get("error"):
+                        ep = assets.endpoint(inst)
+                        if ep:
+                            targets.append((h["id"], h.get("hostname") or h["id"][:8], ep, inst["uid"]))
+    except Exception:
+        with _lock:
+            _state["running"] = False
+            _state["current"] = ""
+            _state["finished"] = int(time.time())
+        raise
     with _lock:
         _state.update({
             "running": bool(targets), "total": len(targets) * 2, "done": 0,
@@ -173,31 +184,41 @@ def start_batch(db_path):
         return snap
 
     def worker():
-        for hid, hname, ep, uid in targets:
-            for kind in ("overview", "space"):
-                with _lock:
-                    _state["current"] = f"{hname}:{ep} ({'参数巡检' if kind == 'overview' else '空间体检'})"
-                try:
-                    task = slow.handle(
-                        lambda: sqlite3.connect(db_path),
-                        request={"action": kind, "host": hid, "instance": ep, "uid": uid},
-                    )
-                    deadline = time.time() + 45
-                    while task.get("state") in ("queued", "running") and time.time() < deadline:
-                        time.sleep(0.8)
-                        task = slow.handle(lambda: sqlite3.connect(db_path), query={"id": [task["id"]]})
-                    if task.get("state") != "done":
-                        with _lock:
-                            _state["errors"].append(f"{hname}:{ep} {kind} 未完成")
-                except Exception as exc:
+        try:
+            for hid, hname, ep, uid in targets:
+                for kind in ("overview", "space"):
                     with _lock:
-                        _state["errors"].append(f"{hname}:{ep} {kind}: {exc}")
-                with _lock:
-                    _state["done"] += 1
-        with _lock:
-            _state["running"] = False
-            _state["current"] = ""
-            _state["finished"] = int(time.time())
+                        _state["current"] = f"{hname}:{ep} ({'参数巡检' if kind == 'overview' else '空间体检'})"
+                    try:
+                        task = slow.handle(
+                            lambda: sqlite3.connect(db_path),
+                            request={"action": kind, "host": hid, "instance": ep, "uid": uid},
+                        )
+                        deadline = time.time() + 45
+                        while task.get("state") in ("queued", "running") and time.time() < deadline:
+                            time.sleep(0.8)
+                            task = slow.handle(lambda: sqlite3.connect(db_path), query={"id": [task["id"]]})
+                        if task.get("state") in ("queued", "running"):
+                            try:
+                                slow.handle(
+                                    lambda: sqlite3.connect(db_path),
+                                    request={"action": "cancel", "id": task["id"]},
+                                )
+                            except Exception:
+                                pass
+                        if task.get("state") != "done":
+                            with _lock:
+                                _state["errors"].append(f"{hname}:{ep} {kind} 未完成")
+                    except Exception as exc:
+                        with _lock:
+                            _state["errors"].append(f"{hname}:{ep} {kind}: {exc}")
+                    with _lock:
+                        _state["done"] += 1
+        finally:
+            with _lock:
+                _state["running"] = False
+                _state["current"] = ""
+                _state["finished"] = int(time.time())
 
     threading.Thread(target=worker, daemon=True).start()
     return snap

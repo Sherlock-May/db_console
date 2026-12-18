@@ -171,11 +171,16 @@ def agent_handle(db, body, now=None):
     if not re.fullmatch(r"[a-f0-9]{32}", host):
         raise BackupError("无效主机标识。")
     if action == "sync":
-        # Expire stale queued runs older than 10 minutes
+        # Expire stale queued (>10m) and stuck running (>4h) runs
         db.execute(
             "UPDATE backup_runs SET status='failed', finished_at=?, error='任务等待超时，Agent 未领取' "
             "WHERE host=? AND status='queued' AND started_at<?",
             (now, host, now - 600),
+        )
+        db.execute(
+            "UPDATE backup_runs SET status='failed', finished_at=?, error='备份执行超时或 Agent 意外中断' "
+            "WHERE host=? AND status='running' AND started_at<?",
+            (now, host, now - 4 * 3600),
         )
         policies = [
             {
@@ -243,26 +248,30 @@ def overview(db, now=None):
             "SELECT uid,host,endpoint,enabled,engine,schedule_time,nas_dir,retain_days,updated FROM backup_policies"
         ).fetchall()
     }
-    run_rows = db.execute(
-        "SELECT id,host,uid,target,trigger_type,engine,status,file_path,file_size,duration,started_at,finished_at,error,log "
-        "FROM backup_runs ORDER BY started_at DESC LIMIT 200"
-    ).fetchall()
-    runs = [
-        {
+    def _run_dict(r):
+        return {
             "id": r[0], "host": r[1], "uid": r[2], "target": r[3], "trigger": r[4],
             "engine": r[5], "status": r[6], "file_path": r[7], "file_size": r[8],
             "duration": r[9], "started_at": r[10], "finished_at": r[11], "error": r[12], "log": r[13],
         }
-        for r in run_rows
-    ]
+
+    cols = "id,host,uid,target,trigger_type,engine,status,file_path,file_size,duration,started_at,finished_at,error,log"
+    run_rows = db.execute(f"SELECT {cols} FROM backup_runs ORDER BY started_at DESC LIMIT 200").fetchall()
+    runs = [_run_dict(r) for r in run_rows]
     latest_by_uid = {}
+    for r in db.execute(
+        f"SELECT b.{cols.replace(',', ',b.')} FROM backup_runs b "
+        "JOIN (SELECT uid, MAX(started_at) AS m FROM backup_runs GROUP BY uid) t "
+        "ON b.uid=t.uid AND b.started_at=t.m"
+    ).fetchall():
+        latest_by_uid[r[2]] = _run_dict(r)
     last_ok_by_uid = {}
-    for run in runs:
-        u = run["uid"]
-        if u not in latest_by_uid:
-            latest_by_uid[u] = run
-        if run["status"] == "success" and u not in last_ok_by_uid:
-            last_ok_by_uid[u] = run
+    for r in db.execute(
+        f"SELECT b.{cols.replace(',', ',b.')} FROM backup_runs b "
+        "JOIN (SELECT uid, MAX(started_at) AS m FROM backup_runs WHERE status='success' GROUP BY uid) t "
+        "ON b.uid=t.uid AND b.started_at=t.m AND b.status='success'"
+    ).fetchall():
+        last_ok_by_uid[r[2]] = _run_dict(r)
 
     items = []
     for h in hosts:

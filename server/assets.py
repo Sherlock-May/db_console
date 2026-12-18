@@ -111,15 +111,23 @@ def remove_host(db, host_id):
     if not db.execute("SELECT 1 FROM hosts WHERE id=?", (host_id,)).fetchone():
         raise AssetError("主机不存在或已被移除")
     uids = [r[0] for r in db.execute("SELECT uid FROM instances WHERE host=?", (host_id,)).fetchall()]
-    for table, col in (("hosts", "id"), ("samples", "id"), ("slow_jobs", "host"), ("instances", "host")):
+    for table, col in (
+        ("hosts", "id"), ("samples", "id"), ("slow_jobs", "host"), ("instances", "host"),
+        ("backup_policies", "host"), ("backup_runs", "host"), ("alert_states", "host"),
+    ):
         try:
             db.execute(f"DELETE FROM {table} WHERE {col}=?", (host_id,))
         except sqlite3.OperationalError:
             pass
     for uid in uids:
-        for table in ("instance_metadata", "sql_audit", "terminal_targets", "db_credentials", "instance_permissions"):
+        for table in ("instance_metadata", "sql_audit", "terminal_targets", "db_credentials", "instance_permissions", "job_targets"):
             try:
                 db.execute(f"DELETE FROM {table} WHERE uid=?", (uid,))
             except sqlite3.OperationalError:
                 pass
+    try:
+        import terminal
+        terminal.drop_uids(uids)
+    except Exception:
+        pass
     return {"removed": host_id}
