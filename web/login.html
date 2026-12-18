@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="zh-CN" data-setup="__SETUP__">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>登录 · DB Console</title>
+<style>
+*{box-sizing:border-box}
+html{color-scheme:dark;background:#090f12;color:#eff2fc;font:14px/1.55 "Segoe UI","Microsoft YaHei UI",sans-serif}
+body{margin:0;min-height:100vh;min-height:100svh;display:grid;place-items:center;padding:24px 16px;isolation:isolate}
+body:before{content:"";position:fixed;inset:0;z-index:-1;background:
+radial-gradient(ellipse 28% 42% at 5% 11%,#c16c8c70,transparent 84%),
+radial-gradient(ellipse 26% 42% at 9% 23%,#6946a560,transparent 82%),
+radial-gradient(ellipse 22% 34% at 69% 62%,#793bcb66,transparent 86%),
+radial-gradient(ellipse 32% 50% at 95% 101%,#00b8c68c,transparent 82%)}
+main{width:min(420px,100%);padding:46px 40px 40px;text-align:center;border:1px solid #ffffff1c;border-radius:24px;background:linear-gradient(145deg,#1b2127f0,#191d24dd);box-shadow:0 26px 65px #0005,inset 0 1px #ffffff05;backdrop-filter:blur(18px)}
+svg{width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.mark{display:grid;place-items:center;width:64px;height:64px;margin:auto;border-radius:19px;background:linear-gradient(135deg,#5065dd,#8ba4ff);box-shadow:0 10px 24px #4963ed44,inset 0 1px 1px #fff5}
+.mark svg{width:35px;height:35px;stroke-width:1.45}
+h1{font-size:29px;letter-spacing:-.6px;line-height:1.2;margin:22px 0 8px}
+p{margin:0;color:#adb5c7}
+form{margin-top:34px}
+.field{display:flex;align-items:center;gap:11px;padding:0 16px;height:56px;background:#ffffff0b;color:#aab2c3;border:1px solid #ffffff20;border-radius:12px;transition:.18s}
+.field+.field{margin-top:18px}
+.field:focus-within{border-color:#8a9aff;box-shadow:0 0 0 3px #7486ff21;color:#aab6ff}
+input,button{font:inherit;color:inherit;border:0;background:none;padding:0;min-width:0}
+input{flex:1;color:white;outline:none;height:100%;font-size:15px}
+input::placeholder{color:#aab2c3}
+button{cursor:pointer}
+#eye{display:grid;place-items:center;height:40px;width:32px}
+#eye:hover,#eye[aria-pressed=true]{color:white}
+#submit{width:100%;height:52px;border-radius:11px;background:linear-gradient(110deg,#5c70e2,#495bc3);box-shadow:0 8px 20px #465ee838;letter-spacing:1px;color:white;font-weight:600;font-size:16px;transition:.18s}
+#submit:hover{filter:brightness(1.12);transform:translateY(-1px)}
+#submit:disabled{opacity:.65;cursor:wait}
+#message{min-height:34px;display:grid;align-items:center;font-size:13px;color:#ffa9aa}
+footer{font-size:12px;color:#98a2b6;margin-top:26px}
+[data-setup=false] .initial,[data-setup=true] .normal{display:none}
+details{text-align:left;margin:14px 0 0;font-size:13px;color:#c9cee1}
+summary{cursor:pointer;color:#acbaff}
+code{display:block;overflow-wrap:anywhere;background:#11161d;padding:9px;border-radius:7px;margin:6px 0}
+@media(max-width:480px){main{padding:32px 22px}body:before{background-size:160% 100%;background-position:center}}
+@media(prefers-reduced-motion:no-preference){main{animation:enter .42s ease-out}@keyframes enter{from{opacity:0;transform:translateY(10px)}}}
+</style>
+<main>
+  <div class="mark"><svg viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="5.5" rx="8" ry="3.25"/><path d="M4 5.5V18c0 4.6 16 4.6 16 0V5.5M4 12c0 4.4 16 4.4 16 0"/></svg></div>
+  <h1>DB Console</h1>
+  <p class="normal">MySQL 数据库运维平台</p>
+  <p class="initial">首次使用 · 设置 dba 管理员密码</p>
+  <form method="post">
+    <label class="field"><svg viewBox="0 0 24 24"><circle cx="12" cy="7" r="4"/><path d="M4 21v-2a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v2"/></svg>
+      <input name="name" aria-label="账号" placeholder="账号" autocomplete="username" autocapitalize="none" maxlength="32" required></label>
+    <label class="field initial"><svg viewBox="0 0 24 24"><circle cx="8" cy="15" r="5"/><path d="m12 11 8-8m-4 4 3 3"/></svg>
+      <input name="code" type="password" aria-label="初始化码" placeholder="一次性初始化码" autocomplete="off"></label>
+    <label class="field"><svg viewBox="0 0 24 24"><rect x="4" y="10" width="16" height="11" rx="3"/><path d="M7 10V7a5 5 0 1 1 10 0v3m-5 4v3"/></svg>
+      <input name="password" aria-label="密码" placeholder="密码" type="password" autocomplete="current-password" maxlength="128" required>
+      <button type="button" id="eye" aria-label="显示密码" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M2 12Q12-3 22 12Q12 27 2 12Z"/><circle cx="12" cy="12" r="3"/></svg></button></label>
+    <details class="initial"><summary>如何获取初始化码？</summary>在部署目录执行以下命令，复制输出到上方输入框。
+      <code>docker compose exec -T cmdb cat /data/dba-init-code</code>设置密码后初始化码即失效。</details>
+    <div id="message" role="alert"></div>
+    <button id="submit"><span class="normal">登录控制台</span><span class="initial">设置密码并登录</span></button>
+  </form>
+  <footer>仅限授权人员访问</footer>
+</main>
+<script>
+const form=document.querySelector('form'), {name:account,password,code}=form.elements
+const submit=document.querySelector('#submit'),eye=document.querySelector('#eye')
+if(document.documentElement.dataset.setup==='true'){
+  account.value='dba'
+  account.readOnly=code.required=true
+  password.autocomplete='new-password'
+  password.minLength=12
+  password.placeholder='设置密码（至少 12 位）'
+}
+eye.onclick=()=>{
+  const show=password.type==='password'
+  password.type=show?'text':'password'
+  eye.setAttribute('aria-pressed',String(show))
+  eye.setAttribute('aria-label',show?'隐藏密码':'显示密码')
+}
+form.onsubmit=async e=>{
+  e.preventDefault()
+  if(submit.disabled)return
+  submit.disabled=true
+  const message=document.querySelector('#message')
+  message.textContent=''
+  try{
+    const res=await fetch('/api/login',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({name:account.value.trim(),password:password.value,code:code.value})})
+    const data=await res.json()
+    if(!res.ok)throw Error(data.error)
+    form.reset()
+    new BroadcastChannel('cmdb-account').postMessage('login')
+    location.reload()
+  }catch(err){message.textContent=err.message||'登录失败，请重试';submit.disabled=false}
+}
+</script>
+</html>

@@ -8,7 +8,7 @@
 <link rel="stylesheet" href="/monitor.css">
 <link rel="stylesheet" href="/slow.css">
 <link rel="stylesheet" href="/terminal.css">
-<body>
+<body data-user="__USER__" data-role="__ROLE__">
 <div class="app-shell" id="app-shell">
   <aside class="app-rail" id="app-rail" aria-label="主导航">
     <a class="rail-brand" href="#dashboard" title="DB Console">
@@ -28,7 +28,10 @@
 
       <div class="rail-group">平台管理</div>
       <a class="nav-link" data-nav="agent" href="#agent" title="Agent 管理"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="m7 9 3 2.5L7 14m5 0h5"/></svg><span class="rail-text">Agent 管理</span></a>
+      <!--dba-->
+      <a class="nav-link" data-nav="users" href="#users" title="用户管理"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.4"/><path d="M2 20v-2a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v2M16 5a3.5 3.5 0 0 1 0 7m2 2q4 0 4 6"/></svg><span class="rail-text">用户管理</span></a>
       <a class="nav-link" data-nav="settings" href="#settings" title="系统设置"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="2.2" fill="currentColor"/><circle cx="15" cy="17" r="2.2" fill="currentColor"/></svg><span class="rail-text">系统设置</span></a>
+      <!--/dba-->
     </nav>
   </aside>
   <button type="button" id="rail-shade" aria-label="关闭导航"></button>
@@ -41,6 +44,7 @@
         <span class="mast-scope">MySQL</span><span class="mast-crumb" id="page-crumb">工作台</span>
       </div>
       <div class="mast-actions">
+        <details class="theme-menu" id="account-menu"><summary class="button" aria-label="账号 __USER__"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21v-2a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v2"/></svg><span>__USER__</span></summary><div class="theme-options"><button type="button" id="change-password">修改密码</button><button type="button" id="sign-out">退出登录</button></div></details>
         <span class="refresh-time" id="updated" role="status"></span>
         <details id="theme-menu" class="theme-menu"><summary class="button" aria-label="外观设置"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 4v16"/></svg><span>跟随系统</span></summary><div class="theme-options">
           <button type="button" data-theme-choice="system" aria-pressed="true">跟随系统</button><button type="button" data-theme-choice="light" aria-pressed="false">浅色</button><button type="button" data-theme-choice="dark" aria-pressed="false">深色</button>
@@ -82,11 +86,12 @@
       <section id="alerts" hidden></section>
       <section id="inspect-hub" hidden></section>
       <section id="backup" hidden></section>
+      <!--dba--><section id="users" hidden></section><!--/dba-->
       <section id="settings" hidden></section>
       <section id="placeholder" hidden></section>
       <section id="enrollment" hidden>
         <div class="intro"><h1>Agent 管理</h1><p>每 15 秒刷新。升级使用 SSH 密钥，逐台重启 Agent 并核对上报版本。</p></div>
-        <div class="enroll">
+        <!--dba--><div class="enroll">
           <form class="panel enroll-pane" id="ssh-form">
             <h2><span class="step-mark" aria-hidden="true">›_</span>通过 SSH 安装</h2>
             <p>先验证目标和登录方式，再确认安装。账号需为 root 或可免密码 sudo。</p>
@@ -142,16 +147,18 @@ sudo journalctl -u mysql-cmdb-agent -n 20</pre>
             </ol>
           </section>
         </div>
-        <div id="agent-fleet" style="margin-top:16px"></div>
+        <!--/dba--><div id="agent-fleet" style="margin-top:16px"></div>
       </section>
     </main>
   </div>
 </div>
 <script src="/monitor.js"></script>
-<script src="/enroll.js" defer></script>
+<!--dba--><script src="/enroll.js" defer></script><!--/dba-->
 <script src="/slow.js" defer></script>
 <script src="/terminal.js"></script>
 <script src="/backup.js" defer></script>
 <script src="/workspace.js"></script>
+<script src="/account.js"></script>
+<!--dba--><script src="/users.js"></script><!--/dba-->
 </body>
 </html>

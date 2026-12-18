@@ -50,4 +50,58 @@
     routeAnimation = node.animate([{opacity:.76,transform:'translateY(5px)'},{opacity:1,transform:'translateY(0)'}],
       {duration,easing:style.getPropertyValue('--ease-out').trim()})
   }}
+
+  const escHtml = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
+  window.confirmModal = ({title='确认操作', subtitle='', items=[], pairs=[], note='', confirmText='确认', cancelText='取消', danger=false}) =>
+    new Promise(resolve => {
+      const dialog = document.createElement('dialog')
+      dialog.className = 'cm-dialog' + (danger ? ' cm-danger' : '')
+      dialog.setAttribute('aria-label', title)
+      const iconPath = danger
+        ? 'M12 9v4m0 4h.01M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z'
+        : 'M12 15V3m-5 5 5-5 5 5M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2'
+      const listHtml = items.length
+        ? `<div class="cm-list">${items.map(it =>
+            typeof it === 'string'
+              ? `<div class="cm-item"><b>${escHtml(it)}</b></div>`
+              : `<div class="cm-item"><div><b>${escHtml(it.name)}</b>${it.sub ? `<span>${escHtml(it.sub)}</span>` : ''}</div>
+                ${it.to ? `<code>${escHtml(it.from)} → <strong>${escHtml(it.to)}</strong></code>` : ''}</div>`
+          ).join('')}</div>`
+        : ''
+      const pairsHtml = pairs.length
+        ? `<dl class="cm-pairs">${pairs.map(([k,v]) => `<div><dt>${escHtml(k)}</dt><dd>${escHtml(v)}</dd></div>`).join('')}</dl>`
+        : ''
+      const noteHtml = note ? `<p class="cm-note">${escHtml(note)}</p>` : ''
+      dialog.innerHTML =
+        `<div class="cm-head">
+          <div class="cm-title-wrap">
+            <span class="cm-icon"><svg class="icon" viewBox="0 0 24 24"><path d="${iconPath}"/></svg></span>
+            <div><h3>${escHtml(title)}</h3>${subtitle ? `<p class="cm-sub">${escHtml(subtitle)}</p>` : ''}</div>
+          </div>
+          <button type="button" class="cm-x" data-cm="cancel" aria-label="关闭">×</button>
+        </div>
+        <div class="cm-body">${pairsHtml}${listHtml}${noteHtml}</div>
+        <div class="cm-foot">
+          <button type="button" class="button" data-cm="cancel">${escHtml(cancelText)}</button>
+          <button type="button" class="button ${danger ? 'danger' : 'primary'}" data-cm="ok">${escHtml(confirmText)}</button>
+        </div>`
+      let done = false
+      const finish = ok => {
+        if (done) return
+        done = true
+        dialog.close()
+        dialog.remove()
+        resolve(ok)
+      }
+      dialog.addEventListener('cancel', e => { e.preventDefault(); finish(false) })
+      dialog.addEventListener('click', e => {
+        if (e.target === dialog) { finish(false); return }
+        const act = e.target.closest('[data-cm]')?.dataset.cm
+        if (act === 'ok') finish(true)
+        else if (act === 'cancel') finish(false)
+      })
+      document.body.append(dialog)
+      dialog.showModal()
+      dialog.querySelector(danger ? '.cm-foot [data-cm="cancel"]' : '[data-cm="ok"]').focus()
+    })
 })()

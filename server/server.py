@@ -12,6 +12,7 @@ from threading import Thread
 from urllib.parse import parse_qs, urlsplit
 
 from deploy import BUNDLE, REPORT_URL, DeployError, bundle_version, check_upgrade, config, ssh_action
+import auth
 import alerts
 import backup
 import inspect_hub
@@ -77,6 +78,8 @@ class Handler(BaseHTTPRequestHandler):
     def reply(self, status, value, content_type="application/json; charset=utf-8"):
         body = value if isinstance(value, bytes) else json.dumps(value, allow_nan=False).encode()
         self.send_response(status)
+        if getattr(self, "cookie", None):
+            self.send_header("Set-Cookie", self.cookie)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("X-Frame-Options", "DENY")
@@ -84,6 +87,40 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.end_headers()
         self.wfile.write(body)
+
+    def console_user(self):
+        self.user = auth.session(self.headers.get("Cookie"))
+        return self.user
+
+    def account_action(self):
+        try:
+            self.connection.settimeout(8)
+            size = int(self.headers.get("Content-Length", "0"))
+            if not 0 < size <= 4096:
+                raise ValueError
+            data = json.loads(self.rfile.read(size))
+            if not isinstance(data, dict):
+                raise ValueError
+            with closing(sqlite3.connect(DB)) as db, db:
+                if self.path == "/api/login":
+                    key = auth.login(db, data, self.client_address[0])
+                    self.cookie = f"{auth.COOKIE}={key}; HttpOnly; SameSite=Strict; Path=/"
+                elif self.path == "/api/logout":
+                    with auth.lock:
+                        auth.sessions.pop(self.user["key"], None)
+                    terminal.drop_sessions([self.user["key"]])
+                    self.cookie = f"{auth.COOKIE}=; Max-Age=0; HttpOnly; SameSite=Strict; Path=/"
+                elif self.path == "/api/activity":
+                    self.user["until"] = time.monotonic() + auth.TTL
+                else:
+                    if self.path == "/api/password":
+                        data["action"] = "password"
+                    terminal.drop_sessions(auth.change(db, self.user, data))
+            return self.reply(200, {"ok": True})
+        except auth.Error as error:
+            return self.reply(error.status, {"error": str(error)})
+        except (ValueError, TypeError, TimeoutError):
+            return self.reply(400, {"error": "无效请求"})
 
     def do_GET(self):
         target = urlsplit(self.path)
@@ -93,8 +130,26 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(404, {"error": "not found"})
         if not self.local_host():
             return self.reply(403, {"error": "invalid host"})
+        user = self.console_user()
         if target.path == "/":
-            return self.reply(200, PAGE, "text/html; charset=utf-8")
+            if not user:
+                with closing(sqlite3.connect(DB)) as db:
+                    setup = not auth.initialized(db)
+                html = (WEB / "login.html").read_bytes().replace(b"__SETUP__", b"true" if setup else b"false")
+            else:
+                html = PAGE.replace(b"__USER__", user["name"].encode()).replace(b"__ROLE__", user["role"].encode())
+                if user["name"] != "dba":
+                    html = re.sub(b"<!--dba-->.*?<!--/dba-->", b"", html, flags=re.S)
+            return self.reply(200, html, "text/html; charset=utf-8")
+        if not user:
+            return self.reply(401, {"error": "请先登录"})
+        if target.path in ("/api/users", "/api/settings", "/users.js") and user["name"] != "dba":
+            return self.reply(403, {"error": "仅 dba 可访问"})
+        if target.path == "/api/users":
+            with closing(sqlite3.connect(DB)) as db:
+                return self.reply(200, auth.users(db))
+        if target.path in ("/account.js", "/users.js"):
+            return self.reply(200, (WEB / target.path[1:]).read_bytes(), "text/javascript; charset=utf-8")
         if target.path in ("/terminal.js", "/terminal.css", "/backup.js"):
             mime = "text/css" if target.path.endswith("css") else "text/javascript"
             return self.reply(200, (WEB / target.path[1:]).read_bytes(), mime+"; charset=utf-8")
@@ -170,6 +225,22 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         self.close_connection = True
+        if self.server.server_port == 8080:
+            if (not self.local_host() or self.headers.get("Origin") != "http://" + self.headers.get("Host", "")
+                    or self.headers.get_content_type() != "application/json"):
+                return self.reply(403, {"error": "请从本机控制台操作。"})
+            user = self.console_user()
+            if self.path == "/api/login":
+                return self.account_action()
+            if not user:
+                return self.reply(401, {"error": "请先登录"})
+            if self.path in ("/api/logout", "/api/activity", "/api/password"):
+                return self.account_action()
+            if user["name"] != "dba" and (user["role"] == "reader" or self.path.startswith(
+                    ("/api/users", "/api/agent/", "/api/settings", "/api/host/delete"))):
+                return self.reply(403, {"error": "当前账号无权执行此操作。"})
+            if self.path == "/api/users":
+                return self.account_action()
         if self.server.server_port == 8080 and self.path == "/api/terminal":
             return self.terminal_action()
         if self.server.server_port == 8080 and self.path == "/api/slow":
@@ -185,8 +256,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.agent_action()
         if self.server.server_port != 8081 or self.path != "/api/report":
             return self.reply(404, {"error": "not found"})
-        auth = self.headers.get("Authorization", "").encode()
-        if not hmac.compare_digest(auth, b"Bearer " + TOKEN):
+        bearer = self.headers.get("Authorization", "").encode()
+        if not hmac.compare_digest(bearer, b"Bearer " + TOKEN):
             return self.reply(401, {"error": "invalid token"})
         self.connection.settimeout(10)
         try:
@@ -262,7 +333,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise Denied("请求格式无效")
             token = self.headers.get("Authorization", "").removeprefix("Bearer ")
             with closing(sqlite3.connect(DB)) as db, db:
-                result = terminal.handle(db, body, token)
+                result = terminal.handle(db, body, token, self.user["name"], self.user["key"])
         except Denied as error:
             return self.reply(422, {"error": str(error)})
         except pymysql.MySQLError as error:
@@ -291,11 +362,9 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError
             if self.path == "/api/metadata":
                 with closing(sqlite3.connect(DB)) as db, db:
-                    db.execute("BEGIN IMMEDIATE")
                     result = assets.update(db, data)
             elif self.path == "/api/host/delete":
                 with closing(sqlite3.connect(DB)) as db, db:
-                    db.execute("BEGIN IMMEDIATE")
                     result = assets.remove_host(db, data.get("id"))
             elif self.path == "/api/settings":
                 with closing(sqlite3.connect(DB)) as db, db:
@@ -357,6 +426,7 @@ if __name__ == "__main__":
             with closing(sqlite3.connect(DB + ".before-v2")) as snapshot:
                 db.backup(snapshot)
         db.execute("BEGIN IMMEDIATE")
+        auth.setup(db, DB)
         assets.setup(db)
         slow.setup(db)
         terminal.setup(db)

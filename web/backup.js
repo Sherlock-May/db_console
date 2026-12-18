@@ -80,8 +80,8 @@
           <label class="set-field full">NAS 备份根目录<input maxlength="240" type="text" name="nas_dir" value="${esc(defaultNas)}" placeholder="/mnt/smb/backup_mysql" required spellcheck="false" aria-describedby="bk-dir-error"><span class="bk-error" id="bk-dir-error" role="alert"></span></label>
           <div class="set-field full"><span class="set-hint">目录须位于已挂载的 NFS 或 CIFS 下，剩余空间至少 10 GiB。Agent 执行前会检查挂载点和写入权限。</span></div>
         </div>
-        <div class="flex"><button type="submit" class="button primary">保存计划</button><button type="button" class="button" data-c="close">取消</button><span id="bk-pol-msg" role="status"></span></div>
-      </form>`
+        </form>
+      <div class="bk-foot"><span id="bk-pol-msg" role="status"></span><button type="button" class="button" data-c="close">取消</button><button form="bk-pol-form" type="submit" class="button primary">保存计划</button></div>`
     dlg.onclick = e => { if (e.target === dlg || e.target.closest('[data-c=close]')) dlg.close() }
     dlg.onclose = () => dlg.remove()
     const form = dlg.querySelector('form')
@@ -352,7 +352,15 @@
     })
     rootEl.querySelectorAll('[data-bk-run]').forEach(b => b.onclick = async () => {
       const item = instances.find(it=>it.uid===b.dataset.bkRun)
-      if (!item?.policy || !confirm('确认立即备份 '+item.target+'？\n保存目录：'+item.policy.nas_dir+'\n保留 '+item.policy.retain_days+' 天')) return
+      if (!item?.policy) return
+      const ok = await confirmModal({
+        title: '立即执行逻辑备份',
+        subtitle: item.target,
+        pairs: [['目标实例', item.target], ['保存目录', item.policy.nas_dir], ['保留天数', item.policy.retain_days + ' 天']],
+        note: '备份将在目标机后台流式压缩直写 NAS，完成后自动清理超期旧备份。',
+        confirmText: '立即备份',
+      })
+      if (!ok) return
       b.disabled = true
       try {
         await req('/api/backup/run', {uid: b.dataset.bkRun})

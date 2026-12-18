@@ -300,17 +300,8 @@
 }
 .db-message[data-tone=error] { border-left: 3px solid var(--db-red); color: var(--db-text); }
 
-.db-dialog {
-  border: 1px solid var(--db-line);
-  border-radius: var(--r-popover);
-  background: var(--surface-raised);
-  color: var(--db-text);
-  box-shadow: var(--shadow-popup);
-  padding: 14px 16px;
-  width: min(1080px, 94vw);
-}
-.db-dialog::backdrop { background: var(--backdrop); }
-.db-dialog > header { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
+.db-dialog { width:min(1080px,94vw) }
+.db-dialog-panel { padding:var(--inset) }
 .db-dialog-panel .db-panel { height: min(490px, 70vh); }
 
 .monitoring:fullscreen, .monitoring.db-fullscreen { background: var(--db-surface); overflow: auto; }

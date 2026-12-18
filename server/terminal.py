@@ -1,4 +1,4 @@
-"""Lightweight MySQL CLI session over HTTP. No platform login; credentials stay in memory for 30m idle."""
+"""Lightweight MySQL CLI session over HTTP. credentials stay in memory for 30m idle."""
 import hashlib
 import ipaddress
 import json
@@ -34,6 +34,13 @@ guard = threading.Lock()
 TTL = 1800
 TIMEOUT = 30
 LIMIT = 1000
+
+
+def drop_sessions(keys):
+    with guard:
+        dead = [links.pop(k) for k, v in list(links.items()) if v.session in keys]
+    for link in dead:
+        link.abort()
 
 
 def drop_uids(uids):
@@ -77,6 +84,7 @@ def open_mysql(ip, port, account, password):
 class Link:
     def __init__(self, uid, host, port, account, conn, dbname):
         self.uid, self.host, self.port, self.account = uid, host, port, account
+        self.owner, self.session = "local", ""
         self.conn = conn
         self.dbname = dbname
         self.busy = threading.Lock()
@@ -150,7 +158,7 @@ def run_query(link, sql):
 def audit_log(db, link, kind, digest, state, elapsed, affected, detail=""):
     db.execute("""INSERT INTO sql_audit(created,name,uid,target,account,dbname,statement,digest,state,elapsed,affected,detail)
         VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
-               (int(time.time()), "local", link.uid, link.target, link.account, link.dbname,
+               (int(time.time()), link.owner, link.uid, link.target, link.account, link.dbname,
                 kind, digest, state, elapsed, affected, detail[:240]))
     db.commit()
 
@@ -196,7 +204,7 @@ def execute(db, link, raw_sql):
         return {"error": cli_err, "elapsed": elapsed, "database": link.dbname, "closed": not link.conn.open}
 
 
-def handle(db, req, token=""):
+def handle(db, req, token="", owner="local", session=""):
     action, uid = req.get("action"), req.get("uid")
     if not isinstance(uid, str) or not re.fullmatch("[a-f0-9]{32}", uid):
         raise Denied("无效实例")
@@ -230,12 +238,13 @@ def handle(db, req, token=""):
         key = secrets.token_urlsafe(24)
         with guard:
             links[key] = Link(uid, str(ip), int(port_raw), account, conn, dbname)
+            links[key].owner, links[key].session = owner, session
         return {"link": key, "account": account, "host": str(ip), "port": int(port_raw),
                 "connection_id": cid, "version": ver, "database": dbname, "ttl": TTL}
     key = req.get("link")
     with guard:
         link = links.get(key)
-        if not link or link.uid != uid:
+        if not link or link.uid != uid or link.session != session:
             raise Denied("会话已断开或过期，请重新输入账号密码连接")
         if action == "disconnect" or time.monotonic() - link.updated > TTL:
             links.pop(key).abort()

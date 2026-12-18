@@ -8,7 +8,8 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
-from urllib.request import Request, urlopen
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen, build_opener, HTTPCookieProcessor
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -20,12 +21,15 @@ class HttpIntegration(unittest.TestCase):
         ui = "http://127.0.0.1:8080"
         agent = "http://127.0.0.1:8081"
 
-        def call(url, body=None):
+        admin = build_opener(HTTPCookieProcessor())
+        member = build_opener(HTTPCookieProcessor())
+
+        def call(url, body=None, client=admin):
             headers = {"Content-Type": "application/json", "Origin": ui}
             if url.startswith(agent):
                 headers["Authorization"] = "Bearer " + token
-            req = Request(url, json.dumps(body).encode() if body else None, headers)
-            with urlopen(req, timeout=4) as response:
+            req = Request(url, json.dumps(body).encode() if body is not None else None, headers)
+            with (urlopen if url.startswith(agent) else client.open)(req, timeout=4) as response:
                 return json.load(response)
 
         with tempfile.TemporaryDirectory() as directory:
@@ -51,6 +55,33 @@ class HttpIntegration(unittest.TestCase):
                         time.sleep(.1)
                 self.assertIsNone(proc.poll())
                 self.assertTrue(Path(path+".before-v2").exists())
+                def denied(status, endpoint, body=None):
+                    with self.assertRaises(HTTPError) as error:
+                        call(ui+endpoint, body, member)
+                    self.assertEqual(error.exception.code, status)
+
+                denied(401, "/api/hosts")
+                denied(401, "/api/metadata", {})
+                code = Path(directory)/"dba-init-code"
+                initial = dict(name="dba", password=secrets.token_urlsafe(), code=code.read_text().strip())
+                denied(403, "/api/login", dict(initial, code="invalid"))
+                call(ui+"/api/login", initial)
+                self.assertFalse(code.exists())
+                self.assertIn(b'data-nav="users"', admin.open(ui).read())
+                for role in ("reader", "operator"):
+                    account = dict(name=role, password=secrets.token_urlsafe())
+                    call(ui+"/api/users", dict(account, action="create", role=role))
+                    call(ui+"/api/login", account, member)
+                    self.assertNotIn(b'data-nav="users"', member.open(ui).read())
+                    denied(403, "/api/users")
+                    denied(403, "/users.js")
+                    denied(403, "/api/users", {"action":"disable", "name":"dba"})
+                    denied(403, "/api/agent/config", {})
+                    if role == "reader":
+                        denied(403, "/api/terminal", {})
+                    call(ui+"/api/users", dict(name=role, action="disable"))
+                    denied(401, "/api/hosts")
+                    denied(401, "/api/login", account)
                 uid = call(ui+"/api/hosts")[0]["instances"][0]["uid"]
                 call(ui+"/api/metadata", {"ids": [uid], "metadata": {"business": "CRM"}})
                 call(agent+"/api/report", report)
@@ -69,6 +100,10 @@ class HttpIntegration(unittest.TestCase):
                                                 "id": job["id"], "result": {"captured": now}})
                     latest = call(ui+"/api/slow?snapshot="+kind+"&uid="+uid)["snapshots"]
                     self.assertEqual(latest[0]["id"], job["id"])
+                call(ui+"/api/logout", {})
+                with self.assertRaises(HTTPError) as error:
+                    call(ui+"/api/hosts")
+                self.assertEqual(error.exception.code, 401)
             finally:
                 proc.terminate()
                 proc.wait(timeout=8)

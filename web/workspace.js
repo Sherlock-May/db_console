@@ -175,6 +175,7 @@ function edit(ids){
   dialog.showModal()
 }
 const tabs={overview:'基本信息',monitor:'监控指标',slow:'慢日志',sessions:'实时会话',locks:'锁等待分析',space:'空间分析',params:'参数巡检',terminal:'SQL 终端'}
+if(document.body.dataset.role==='reader')delete tabs.terminal
 const fmt=n=>n==null?'—':Number(n).toLocaleString('zh-CN',{maximumFractionDigits:3})
 const size=n=>n==null?'—':Number(n)>=1073741824?gib(Number(n)):fmt(Number(n)/1048576)+' MiB'
 function topology(r,errors){
@@ -303,10 +304,10 @@ function sessionData(data,locks){
 function inspectPage(r,tab){
   const kind=tab==='params'?'overview':tab
   const live=['sessions','locks'].includes(tab)
-  const allowed=online(r.h)&&r.h.features?.includes('inspect_v2')
+  const allowed=document.body.dataset.role!=='reader'&&online(r.h)&&r.h.features?.includes('inspect_v2')
   const token=inspector={r}
   byId('body').innerHTML=`<div class="inspect"><h2>${tabs[tab]}</h2><span id="inspection-status" role="status"></span>
-    ${allowed?(live?'<label><input id="repeat" type="checkbox"> 每 15 秒刷新</label>':'')+btn('inspect','刷新诊断','primary'):'<span>仅展示快照 · 请确认 Agent 2.0 在线</span>'}</div><div id="results"></div>`
+    ${allowed?(live?'<label><input id="repeat" type="checkbox"> 每 15 秒刷新</label>':'')+btn('inspect','刷新诊断','primary'):document.body.dataset.role==='reader'?'<span>只读账号 · 仅展示快照</span>':'<span>仅展示快照 · 请确认 Agent 2.0 在线</span>'}</div><div id="results"></div>`
   const status=byId('inspection-status'),control=detail.querySelector('[data-act=inspect]')
   function paint(data,prev){
     const target=byId('results')
@@ -812,8 +813,14 @@ function renderAgentFleet(){
 async function upgradeAgents(list){
   if(upgrading||!list.length)return
   const version=agentVersion
-  const names=list.map(h=>h.hostname+' ('+h.ip+')').join('\n')
-  if(!confirm(`逐台升级到 ${version}，共 ${list.length} 台\n${names}\n\n使用 root SSH 密钥连接 22 端口。重启 Agent 会中断采集和代理会话，请避开备份。请保持页面打开。`))return
+  const ok=await confirmModal({
+    title:`升级 Agent 至 v${version}`,
+    subtitle:`已选 ${list.length} 台主机，逐台升级并检查新版本上报情况`,
+    items:list.map(h=>({name:h.hostname,sub:h.ip,from:h.agent_version||'未知',to:version})),
+    note:'重启 Agent 会短暂中断采集和代理会话。请避开备份时段，并保持页面打开。升级使用 root SSH 密钥连接 22 端口。',
+    confirmText:`开始升级（${list.length} 台）`,
+  })
+  if(!ok)return
   upgrading=true
   stopUpgrades=false
   const update=(h,label,tone='',message='')=>{
@@ -872,11 +879,11 @@ function render(force=false){
     alerts:byId('alerts'),
     'inspect-hub':byId('inspect-hub'),
     backup:byId('backup'),
-    settings:byId('settings'),
+    users:byId('users'),settings:byId('settings'),
     agent:byId('enrollment')
   }
   const isDetail=mode==='instance'||mode==='host'||(mode&&!sections[view])
-  for(const sec of [byId('dashboard'),inventory,detail,byId('monitor-hub'),byId('alerts'),byId('inspect-hub'),byId('backup'),byId('settings'),byId('placeholder'),byId('enrollment')]){
+  for(const sec of [...Object.values(sections),detail,byId('placeholder')].filter(Boolean)){
     sec.hidden=true
   }
   if(isDetail)detail.hidden=false
@@ -888,7 +895,7 @@ function render(force=false){
   }
   const crumbs={
     dashboard:'工作台',instances:'实例管理','monitor-hub':'监控中心',alerts:'告警中心',
-    'inspect-hub':'智能巡检',backup:'备份管理',agent:'Agent 管理',settings:'系统设置'
+    'inspect-hub':'智能巡检',backup:'备份管理',agent:'Agent 管理',users:'用户管理',settings:'系统设置'
   }
   byId('page-crumb').textContent=isDetail?'实例详情':(crumbs[view]||'工作台')
   const hideRefresh=view==='settings'
@@ -896,6 +903,7 @@ function render(force=false){
   updateAlertBadge()
 
   if(view==='agent')return renderAgentFleet()
+  if(view==='users')return renderUsers()
   if(view==='settings')return renderSettings(force)
   if(view==='backup')return window.backupUI?.mount(byId('backup'))
   if(view==='monitor-hub')return renderMonitorHub()
@@ -939,6 +947,7 @@ function render(force=false){
     return monitor.sync(h,force)
   }
   if(tab==='slow'){
+    if(document.body.dataset.role==='reader'){byId('body').innerHTML='<p class="panel empty">采集慢日志需要运维权限。</p>';return}
     if(fresh)window.slowLog.mount(h,i,byId('body'))
     return
   }
@@ -985,12 +994,13 @@ function route(){
   if(selected==='instances')lastScroll=scrollY
   dispose()
   selected=location.hash.slice(1)
+  if((!byId('users')&&/^(users|settings)(\/|$)/.test(selected))||(!tabs.terminal&&selected.split('/')[2]==='terminal')){history.replaceState(null,'','/');selected=''}
   if(selected==='agent'){if(loaded)render();load(true)}
   else if(loaded||selected==='settings')render()
   else load()
   scrollTo(0,selected==='instances'?lastScroll:0)
   const [m]=selected.split('/')
-  const target=m==='agent'?byId('enrollment'):m==='settings'?byId('settings'):m==='alerts'?byId('alerts'):m==='monitor-hub'?byId('monitor-hub'):m==='inspect-hub'?byId('inspect-hub'):m==='backup'?byId('backup'):m==='instances'?inventory:(!m||m==='dashboard')?byId('dashboard'):detail
+  const target=m==='users'?byId('users'):m==='agent'?byId('enrollment'):m==='settings'?byId('settings'):m==='alerts'?byId('alerts'):m==='monitor-hub'?byId('monitor-hub'):m==='inspect-hub'?byId('inspect-hub'):m==='backup'?byId('backup'):m==='instances'?inventory:(!m||m==='dashboard')?byId('dashboard'):detail
   window.workspaceUI.enter(target)
   schedule()
 }
@@ -1019,7 +1029,16 @@ document.addEventListener('click',async e=>{
   if(action==='edit')return edit([id])
   if(action==='delhost'){
     const h=hosts.find(x=>x.id===id)
-    if(!h||!confirm(`确定从平台移除主机 ${h.hostname}（${h.ip||'无 IP'}）及其全部历史监控数据？\n（如果目标机 Agent 仍在运行，下次上报会自动重新出现）`))return
+    if(!h)return
+    const ok=await confirmModal({
+      title:'移除主机资产',
+      subtitle:`确定从平台移除 ${h.hostname}？`,
+      pairs:[['主机名',h.hostname],['IP 地址',h.ip||'无 IP'],['影响范围','清理主机、历史监控、备份策略与活跃终端会话']],
+      note:'如果目标机上的 Agent 仍在运行，下次心跳上报会自动重新出现；彻底下线请先停止并卸载目标机 Agent。',
+      confirmText:'确认移除',
+      danger:true,
+    })
+    if(!ok)return
     try{
       const r=await fetch('/api/host/delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id})})
       const d=await r.json()
