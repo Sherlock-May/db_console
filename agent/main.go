@@ -25,7 +25,7 @@ import (
 	"time"
 )
 
-const version = "2.2.4"
+const version = "2.2.5"
 
 type object = map[string]any
 

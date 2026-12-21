@@ -74,9 +74,7 @@ def save_policy(db, body, now=None):
         raise BackupError("目标实例不存在或已移除。")
     ep = assets.endpoint(inst) or str(inst.get("port") or "")
     engine = str(body.get("engine") or "mysqldump").strip()
-    if engine == "xtrabackup":
-        raise BackupError("物理热备 (xtrabackup) 计划在后续版本开放，当前请选用逻辑备份 (mysqldump)。")
-    if engine != "mysqldump":
+    if engine not in ("mysqldump", "xtrabackup"):
         raise BackupError("不支持的备份方式。")
     enabled = 1 if body.get("enabled") else 0
     schedule_time = _validate_hhmm(str(body.get("schedule_time") or "02:30").strip())

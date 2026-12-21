@@ -5,40 +5,34 @@
 <title>登录 · DB Console</title>
 <style>
 *{box-sizing:border-box}
-html{color-scheme:dark;background:#090f12;color:#eff2fc;font:14px/1.55 "Segoe UI","Microsoft YaHei UI",sans-serif}
-body{margin:0;min-height:100vh;min-height:100svh;display:grid;place-items:center;padding:24px 16px;isolation:isolate}
-body:before{content:"";position:fixed;inset:0;z-index:-1;background:
-radial-gradient(ellipse 28% 42% at 5% 11%,#c16c8c70,transparent 84%),
-radial-gradient(ellipse 26% 42% at 9% 23%,#6946a560,transparent 82%),
-radial-gradient(ellipse 22% 34% at 69% 62%,#793bcb66,transparent 86%),
-radial-gradient(ellipse 32% 50% at 95% 101%,#00b8c68c,transparent 82%)}
-main{width:min(420px,100%);padding:46px 40px 40px;text-align:center;border:1px solid #ffffff1c;border-radius:24px;background:linear-gradient(145deg,#1b2127f0,#191d24dd);box-shadow:0 26px 65px #0005,inset 0 1px #ffffff05;backdrop-filter:blur(18px)}
-svg{width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;flex:none}
-.mark{display:grid;place-items:center;width:64px;height:64px;margin:auto;border-radius:19px;background:linear-gradient(135deg,#5065dd,#8ba4ff);box-shadow:0 10px 24px #4963ed44,inset 0 1px 1px #fff5}
-.mark svg{width:35px;height:35px;stroke-width:1.45}
-h1{font-size:29px;letter-spacing:-.6px;line-height:1.2;margin:22px 0 8px}
-p{margin:0;color:#adb5c7}
-form{margin-top:34px}
-.field{display:flex;align-items:center;gap:11px;padding:0 16px;height:56px;background:#ffffff0b;color:#aab2c3;border:1px solid #ffffff20;border-radius:12px;transition:.18s}
-.field+.field{margin-top:18px}
-.field:focus-within{border-color:#8a9aff;box-shadow:0 0 0 3px #7486ff21;color:#aab6ff}
+html{color-scheme:light;background:#f7f8fa;color:#0f172a;font:14px/1.55 "Inter",-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei UI","Segoe UI",sans-serif}
+body{margin:0;min-height:100vh;min-height:100svh;display:grid;place-items:center;padding:24px 16px}
+main{width:min(400px,100%);padding:36px 32px 32px;text-align:left;border:1px solid #e5e7eb;border-radius:12px;background:#ffffff;box-shadow:0 4px 20px rgba(15,23,42,.05)}
+svg{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.mark{display:inline-grid;place-items:center;width:40px;height:40px;border-radius:10px;background:#0f172a;color:#ffffff}
+.mark svg{width:22px;height:22px;stroke-width:1.6}
+h1{font-size:22px;letter-spacing:-.02em;line-height:1.25;margin:18px 0 4px;font-weight:650;color:#0f172a}
+p{margin:0;color:#64748b;font-size:13px}
+form{margin-top:26px}
+.field{display:flex;align-items:center;gap:10px;padding:0 12px;height:44px;background:#ffffff;color:#64748b;border:1px solid #d1d5db;border-radius:8px;transition:border-color .15s,box-shadow .15s}
+.field+.field{margin-top:14px}
+.field:focus-within{border-color:#2563eb;box-shadow:0 0 0 3px rgba(37,99,235,.12);color:#2563eb}
 input,button{font:inherit;color:inherit;border:0;background:none;padding:0;min-width:0}
-input{flex:1;color:white;outline:none;height:100%;font-size:15px}
-input::placeholder{color:#aab2c3}
+input{flex:1;color:#0f172a;outline:none;height:100%;font-size:14px}
+input::placeholder{color:#94a3b8}
 button{cursor:pointer}
-#eye{display:grid;place-items:center;height:40px;width:32px}
-#eye:hover,#eye[aria-pressed=true]{color:white}
-#submit{width:100%;height:52px;border-radius:11px;background:linear-gradient(110deg,#5c70e2,#495bc3);box-shadow:0 8px 20px #465ee838;letter-spacing:1px;color:white;font-weight:600;font-size:16px;transition:.18s}
-#submit:hover{filter:brightness(1.12);transform:translateY(-1px)}
-#submit:disabled{opacity:.65;cursor:wait}
-#message{min-height:34px;display:grid;align-items:center;font-size:13px;color:#ffa9aa}
-footer{font-size:12px;color:#98a2b6;margin-top:26px}
+#eye{display:grid;place-items:center;height:36px;width:28px;color:#64748b}
+#eye:hover,#eye[aria-pressed=true]{color:#0f172a}
+#submit{width:100%;height:44px;border-radius:8px;background:#0f172a;color:#ffffff;font-weight:600;font-size:14px;transition:background .15s}
+#submit:hover{background:#1e293b}
+#submit:disabled{opacity:.6;cursor:wait}
+#message{min-height:28px;display:grid;align-items:center;font-size:12.5px;color:#dc2626;margin:4px 0}
+footer{font-size:12px;color:#94a3b8;margin-top:22px;text-align:center}
 [data-setup=false] .initial,[data-setup=true] .normal{display:none}
-details{text-align:left;margin:14px 0 0;font-size:13px;color:#c9cee1}
-summary{cursor:pointer;color:#acbaff}
-code{display:block;overflow-wrap:anywhere;background:#11161d;padding:9px;border-radius:7px;margin:6px 0}
-@media(max-width:480px){main{padding:32px 22px}body:before{background-size:160% 100%;background-position:center}}
-@media(prefers-reduced-motion:no-preference){main{animation:enter .42s ease-out}@keyframes enter{from{opacity:0;transform:translateY(10px)}}}
+details{text-align:left;margin:12px 0 0;font-size:12.5px;color:#475569}
+summary{cursor:pointer;color:#2563eb}
+code{display:block;overflow-wrap:anywhere;background:#f8fafc;border:1px solid #e5e7eb;color:#0f172a;padding:8px 10px;border-radius:6px;margin:6px 0;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:12px}
+@media(max-width:480px){main{padding:28px 20px}}
 </style>
 <main>
   <div class="mark"><svg viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="5.5" rx="8" ry="3.25"/><path d="M4 5.5V18c0 4.6 16 4.6 16 0V5.5M4 12c0 4.4 16 4.4 16 0"/></svg></div>

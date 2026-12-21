@@ -4,6 +4,9 @@
     "CREATE USER IF NOT EXISTS 'backup'@'127.0.0.1' IDENTIFIED BY 'Bk@2026';",
     "GRANT SELECT, SHOW VIEW, TRIGGER, EVENT, LOCK TABLES, RELOAD, PROCESS, REPLICATION CLIENT ON *.* TO 'backup'@'localhost';",
     "GRANT SELECT, SHOW VIEW, TRIGGER, EVENT, LOCK TABLES, RELOAD, PROCESS, REPLICATION CLIENT ON *.* TO 'backup'@'127.0.0.1';",
+    "-- 若为 MySQL 8.0 且使用物理热备 (xtrabackup)，需额外执行下方 2 行：",
+    "-- GRANT BACKUP_ADMIN ON *.* TO 'backup'@'localhost';",
+    "-- GRANT BACKUP_ADMIN ON *.* TO 'backup'@'127.0.0.1';",
     'FLUSH PRIVILEGES;'
   ].join('\n')
 
@@ -71,8 +74,8 @@
           <label class="set-field full set-check"><input type="checkbox" name="enabled"${p.enabled ? ' checked' : ''}> 每日自动备份（按目标主机时间执行）</label>
           <label class="set-field full">备份方式
             <select name="engine">
-              <option value="mysqldump" selected>逻辑备份 (mysqldump · 流式 gzip)</option>
-              <option value="xtrabackup" disabled>物理热备 (xtrabackup · 后续开放)</option>
+              <option value="mysqldump"${(p.engine||'mysqldump')==='mysqldump'?' selected':''}>逻辑备份 (mysqldump · 流式 .sql.gz)</option>
+              <option value="xtrabackup"${p.engine==='xtrabackup'?' selected':''}>物理热备 (xtrabackup · 流式 .xbstream.gz)</option>
             </select>
           </label>
           <label class="set-field">每日执行时间<input type="time" name="schedule_time" value="${esc(p.schedule_time || '02:30')}" placeholder="02:30" maxlength="5" required></label>
@@ -130,7 +133,21 @@
   }
 
   function openLogDialog(run) {
-    const restoreCmd = run.status==='success' && run.file_path ? `gunzip < '${run.file_path.replaceAll("'", "'\\''")}' | mysql -h 127.0.0.1 -P ${esc((run.target.match(/:(\d+)/) || [,'3306'])[1])} -u root -p` : ''
+    const qPath = run.file_path ? run.file_path.replaceAll("'", "'\\''") : ''
+    const isPhys = run.engine === 'xtrabackup' || (run.file_path && run.file_path.endsWith('.xbstream.gz'))
+    const restoreCmd = run.status==='success' && run.file_path
+      ? (isPhys
+          ? [
+              '# 1. 流式解压到空目录',
+              'mkdir -p /data/restore',
+              `gzip -dc '${qPath}' | xbstream -x -C /data/restore`,
+              '# 2. 应用重做日志（等价于 innobackupex --apply-log）',
+              'xtrabackup --prepare --target-dir=/data/restore',
+              '# 3. 修正属主后停库替换 datadir 并启动 MySQL',
+              'chown -R mysql:mysql /data/restore'
+            ].join('\n')
+          : `gunzip < '${qPath}' | mysql -h 127.0.0.1 -P ${esc((String(run.target||'').match(/:(\d+)/) || [,'3306'])[1])} -u root -p`)
+      : ''
     const dlg = document.createElement('dialog')
     dlg.className = 'slow-opt-dialog bk-dialog'
     dlg.innerHTML = `<div class="slow-opt-head"><div class="flex"><h3>备份执行日志</h3>${statusBadge(run.status)}</div><button type="button" class="button" data-c="close">关闭</button></div>

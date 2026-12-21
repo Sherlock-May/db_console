@@ -373,7 +373,12 @@ function updateAlertBadge(){
   badgeEl.hidden=!count
   badgeEl.textContent=count>99?'99+':String(count)
 }
-let dashSort='disk'
+let dashSort='disk', homeExtra={inspect:null,backup:null,ts:0}
+function svgRing(percent, colorVar){
+  const p=Number.isFinite(percent)?Math.min(100,Math.max(0,percent)):0
+  const r=17, circ=2*Math.PI*r, off=circ*(1-p/100)
+  return `<span class="ops-ring" aria-hidden="true"><svg viewBox="0 0 44 44"><circle class="track" cx="22" cy="22" r="${r}"/><circle class="arc" cx="22" cy="22" r="${r}" stroke="var(${colorVar})" stroke-dasharray="${circ.toFixed(1)}" stroke-dashoffset="${off.toFixed(1)}"/></svg></span>`
+}
 function resourceRow(r){
   const st=r.i.status||{},c=st.Threads_connected,m=r.i.max_connections
   const connPct=Number.isFinite(c)&&Number.isFinite(m)&&m>0?Math.round(1000*c/m)/10:NaN
@@ -385,67 +390,136 @@ function renderRanks(){
   const metrics={disk:'数据盘',connPct:'连接',mem:'内存',cpu:'CPU'}
   const top=fleet.filter(r=>online(r.h)).map(resourceRow).filter(x=>Number.isFinite(x[dashSort]))
     .sort((a,b)=>b[dashSort]-a[dashSort]).slice(0,5)
-  const ranks=top.map((x,n)=>{
+  const ranks=top.map(x=>{
     const {r}=x,v=x[dashSort],name=esc(label(r))
-    return `<a class="rank-row" href="${r.i.uid?nodeLink(r,'monitor'):'#instances'}">
-      <span class="rank-index">${n+1}</span><span class="rank-name"><b>${name}</b><small>${esc(addr(r))}</small></span>
-      <span class="capacity"><i style="width:${Math.min(100,Math.max(0,v))}%;background:var(--${v>=90?'red-mark':v>=80?'warn-mark':'accent-fill'})"></i></span>
-      <span class="rank-number">${pct(v)}${dashSort==='connPct'?'<small>'+esc(x.connText)+'</small>':''}</span></a>`
+    const tone=v>=90?'--red-mark':v>=80?'--warn-mark':'--accent-fill'
+    return `<a class="ops-rank-row" href="${r.i.uid?nodeLink(r,'monitor'):'#instances'}">
+      <span class="ops-rank-name"><b>${name}</b><small>${esc(addr(r))}</small></span>
+      <span class="ops-bar"><i style="width:${Math.min(100,Math.max(0,v))}%;background:var(${tone})"></i></span>
+      <span class="ops-rank-val">${pct(v)}</span></a>`
   }).join('')
   const card=byId('resource-top')
-  card.innerHTML=`<div class="panel-head"><h2>资源使用率 <small>TOP 5</small></h2><div class="segmented" aria-label="排行指标">${Object.entries(metrics).map(([k,v])=>`<button data-rank="${k}" aria-pressed="${k===dashSort}">${v}</button>`).join('')}</div></div>
-    ${ranks||'<p class="empty">在线实例暂无该指标</p>'}
-    <div class="rank-foot">仅统计在线主机上的实例<a href="#monitor-hub">对比监控指标 →</a></div>`
+  if(!card)return
+  card.innerHTML=`<div class="ops-card-head"><h2>资源使用率 <span>TOP 5</span></h2><div class="ops-mini-tabs" aria-label="排行指标">${Object.entries(metrics).map(([k,v])=>`<button type="button" data-rank="${k}" aria-pressed="${k===dashSort}">${v}</button>`).join('')}</div></div>
+    ${ranks||'<div class="ops-calm">在线实例暂无该指标</div>'}`
   card.onclick=e=>{
     const key=e.target.dataset.rank
-    if(key&&key!==dashSort){dashSort=key;renderRanks();card.querySelector('[aria-pressed=true]').focus({preventScroll:true})}
+    if(key&&key!==dashSort){dashSort=key;renderRanks();card.querySelector('[aria-pressed=true]')?.focus({preventScroll:true})}
   }
 }
-function renderDashboard(){
+function fetchHomeExtra(){
+  if(Date.now()-homeExtra.ts<25000)return
+  homeExtra.ts=Date.now()
+  Promise.allSettled([api('/api/inspect/summary'), api('/api/backup')]).then(([ins,bk])=>{
+    let changed=false
+    if(ins.status==='fulfilled'&&ins.value){homeExtra.inspect=ins.value;changed=true}
+    if(bk.status==='fulfilled'&&bk.value){homeExtra.backup=bk.value;changed=true}
+    if(changed&&selected==='home')renderDashboard(true)
+  })
+}
+function renderDashboard(fromExtra=false){
   const box=byId('dashboard')
-  const onlineHosts=hosts.filter(online).length
+  const onlineHosts=hosts.filter(online)
+  const onlineHostCnt=onlineHosts.length
   const normalInst=fleet.filter(r=>r.state[1]==='ok').length
   const issueInst=fleet.filter(r=>r.level!==0)
   const active=alertData.active||[]
-  const firing=active.length, crit=alertData.summary?.critical||0
-  const kpis=`<div class="kpi-bar" style="margin-bottom:16px">
-    <a class="kpi-card" href="#instances"><span class="kpi-icon blue"><svg class="icon" viewBox="0 0 24 24"><ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v12a8 3 0 0 0 16 0V6"/></svg></span><div><span class="kpi-label">MySQL 实例</span><strong class="kpi-val">${fleet.length}</strong><small class="muted">正常 ${normalInst}</small></div></a>
-    <a class="kpi-card" data-hosts href="#instances"><span class="kpi-icon purple"><svg class="icon" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="7" rx="1.5"/><rect x="3" y="13" width="18" height="7" rx="1.5"/></svg></span><div><span class="kpi-label">在线主机</span><strong class="kpi-val">${onlineHosts}</strong><small>共 ${hosts.length} 台</small></div></a>
-    <a class="kpi-card" href="#alerts"><span class="kpi-icon ${firing?'red':'green'}"><svg class="icon" viewBox="0 0 24 24"><path d="M18 8a6 6 0 1 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/></svg></span><div><span class="kpi-label">当前告警</span><strong class="kpi-val">${alertData.failed?"—":firing}</strong><small>${alertData.failed?"读取失败":crit?'严重 '+crit:'无严重告警'}</small></div></a>
-    <a class="kpi-card" href="#instances"><span class="kpi-icon ${issueInst.length?'red':'green'}"><svg class="icon" viewBox="0 0 24 24"><path d="M12 9v4m0 4h.01M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/></svg></span><div><span class="kpi-label">需关注实例</span><strong class="kpi-val">${issueInst.length}</strong><small>离线 ${fleet.filter(r=>!online(r.h)).length}</small></div></a>
+  const firing=active.length, crit=alertData.summary?.critical||0, warn=Math.max(0,firing-crit)
+  const onlineRate=hosts.length?Math.round(onlineHostCnt*1000/hosts.length)/10:0
+  const cpuVals=onlineHosts.map(h=>h.cpu).filter(Number.isFinite)
+  const avgCpu=cpuVals.length?Math.round(cpuVals.reduce((a,b)=>a+b,0)/cpuVals.length*10)/10:NaN
+  const totalCores=onlineHosts.reduce((s,h)=>s+(Number(h.cpu_cores)||0),0)
+  const allRows=fleet.filter(r=>online(r.h)).map(resourceRow)
+  const maxDiskRow=allRows.filter(x=>Number.isFinite(x.disk)).sort((a,b)=>b.disk-a.disk)[0]
+  const maxConnRow=allRows.filter(x=>Number.isFinite(x.connPct)).sort((a,b)=>b.connPct-a.connPct)[0]
+  const upgradable=hosts.filter(canUpgrade).length
+
+  const kpis=`<div class="ops-kpis">
+    <a class="ops-kpi" data-hosts href="#instances">
+      <div class="ops-kpi-meta"><span class="ops-kpi-label">主机在线</span><div class="ops-kpi-num"><strong>${onlineHostCnt}/${hosts.length}</strong><span>${hosts.length?onlineRate+'%':'—'}</span></div></div>
+      ${svgRing(onlineRate, onlineRate>=100?'--green-mark':'--warn-mark')}
+    </a>
+    <a class="ops-kpi" href="#alerts">
+      <div class="ops-kpi-meta"><span class="ops-kpi-label">当前告警</span><div class="ops-kpi-num"><strong class="${crit?'is-red':firing?'is-warn':''}">${alertData.failed?'—':firing}</strong><span>${alertData.failed?'读取失败':`严重 ${crit} · 警告 ${warn}`}</span></div></div>
+      <span class="ops-shield ${crit?'is-red':firing?'':'is-ok'}" aria-hidden="true"><svg class="icon" viewBox="0 0 24 24"><path d="M12 3 4 6v6c0 5 3.5 8.5 8 9 4.5-.5 8-4 8-9V6l-8-3Z"/><path d="${firing?'M12 8v4m0 4h.01':'m9 12 2 2 4-4'}"/></svg></span>
+    </a>
+    <a class="ops-kpi" href="#monitor-hub">
+      <div class="ops-kpi-meta"><span class="ops-kpi-label">集群平均 CPU</span><div class="ops-kpi-num"><strong>${Number.isFinite(avgCpu)?avgCpu+'%':'—'}</strong><span>${totalCores?totalCores+' 核':'在线主机'}</span></div></div>
+      ${svgRing(avgCpu, avgCpu>=80?'--red-mark':avgCpu>=60?'--warn-mark':'--accent-fill')}
+    </a>
+    <a class="ops-kpi" href="${maxDiskRow?.r.i.uid?nodeLink(maxDiskRow.r,'monitor'):'#monitor-hub'}">
+      <div class="ops-kpi-meta"><span class="ops-kpi-label">数据盘最高水位</span><div class="ops-kpi-num"><strong class="${(maxDiskRow?.disk||0)>=90?'is-red':(maxDiskRow?.disk||0)>=80?'is-warn':''}">${maxDiskRow?pct(maxDiskRow.disk):'—'}</strong><span>${maxDiskRow?esc(label(maxDiskRow.r)):'暂无数据'}</span></div></div>
+      ${svgRing(maxDiskRow?.disk, (maxDiskRow?.disk||0)>=90?'--red-mark':(maxDiskRow?.disk||0)>=80?'--warn-mark':'--accent-fill')}
+    </a>
   </div>`
 
-  const counts=[0,1,2,3].map(n=>fleet.filter(r=>r.level===n).length)
-  const states=['采集正常','复制停止','采集异常','主机离线']
-  const colors=['--green-mark','--warn-mark','--red-mark','--neutral-mark']
-  let offset=0
-  const arcs=counts.map((n,i)=>{
-    const start=offset
-    offset+=100*n/(fleet.length||1)
-    return `var(${colors[i]}) ${start}% ${offset}%`
-  })
-  const rate=fleet.length?Math.round(normalInst*1000/fleet.length)/10+'%':'—'
-  const health=`<section class="panel health">
-    <div class="panel-head"><h2>实例状态</h2><a href="#instances">实例管理 →</a></div>
-    <div class="distribution">
-      <div class="donut" style="background:${fleet.length?'conic-gradient('+arcs.join(',')+')':'var(--line)'}"><div><strong>${rate}</strong>正常占比</div></div>
-      <div>${states.map((name,i)=>`<button data-level="${['ok','stopped','issues','offline'][i]}"><i style="background:var(${colors[i]})"></i>${name}<b>${counts[i]}</b></button>`).join('')}</div>
-    </div></section>`
-  const alerts=active.slice(0,5).map(a=>`<a class="event" href="${a.uid?'#instance/'+esc(a.uid)+'/overview':'#alerts'}" title="${esc(stamp(a.first_at))}">
-    ${badge(a.severity==='critical'?'严重':'警告',a.severity==='critical'?'warn':'pause')}<span>${esc(a.rule_name)} · ${esc(a.target)}</span><b>${esc(a.value)}</b></a>`).join('')
-  const issues=issueInst.slice(0,5).map(r=>`<a class="event" href="${r.i.uid?nodeLink(r):'#instances'}">${badge(...r.state)}<span>${esc(label(r))} · ${esc(addr(r))}</span></a>`).join('')
-  const attention=`<section class="panel attention"><div class="panel-head"><h2>当前告警</h2><a href="#alerts">告警中心 →</a></div>
-    ${alertData.failed?'<p class="empty warn">告警读取失败，请刷新</p>':alerts||'<div class="calm"><svg class="icon" viewBox="0 0 24 24"><path d="M12 3 4 6v6c0 5 4 8 8 10 4-2 8-5 8-10V6Z M8 12l3 3 5-6"/></svg>暂无触发中的告警</div>'}</section>`
-  box.innerHTML=`<div class="pagehead"><h1>工作台</h1><div class="flex"><a class="button" href="#settings">告警设置</a><a class="button primary" href="#agent">＋ 接入服务器</a></div></div>
-    ${kpis}${issues?'<section class="panel"><div class="panel-head"><h2>异常与离线实例</h2><a href="#instances">查看实例 →</a></div>'+issues+'</section>':''}
-    <div class="dash-grid"><section id="resource-top" class="panel"></section><div>${health}${attention}</div></div>`
+  const quick=`<div class="ops-quick">
+    <span class="ops-quick-label">快速操作</span>
+    <a href="#instances"><svg class="icon" viewBox="0 0 24 24"><ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v12a8 3 0 0 0 16 0V6"/></svg>实例管理</a>
+    <a href="#monitor-hub"><svg class="icon" viewBox="0 0 24 24"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg>监控中心</a>
+    <a href="#inspect-hub"><svg class="icon" viewBox="0 0 24 24"><path d="M12 3 4 6v6c0 5 3.5 8.5 8 9 4.5-.5 8-4 8-9V6l-8-3Z"/></svg>智能巡检</a>
+    <a href="#backup"><svg class="icon" viewBox="0 0 24 24"><path d="M4 7v10c0 2 3.6 3.5 8 3.5s8-1.5 8-3.5V7"/><ellipse cx="12" cy="7" rx="8" ry="3"/></svg>备份管理</a>
+    <a href="#agent"><svg class="icon" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="m8 10 2.5 2L8 14m4.5 0H16"/></svg>Agent 管理</a>
+    <a href="#settings"><svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3"/></svg>系统设置</a>
+  </div>`
+
+  const insSum=homeExtra.inspect?.summary
+  const insTotal=insSum?(insSum.critical+insSum.warning+insSum.info):null
+  const bkRep=homeExtra.backup?.report
+  const bkDone=bkRep?((bkRep.today_success||0)+(bkRep.today_failed||0)):null
+
+  const modules=`<div class="ops-modules">
+    <article class="ops-mod">
+      <div class="ops-mod-head"><a class="ops-mod-title" href="#instances"><svg class="icon" viewBox="0 0 24 24"><ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v12a8 3 0 0 0 16 0V6"/></svg>实例管理</a><span class="ops-mod-stat">${fleet.length} 台实例</span></div>
+      <div class="ops-mod-desc">采集正常 ${normalInst} · 需关注 ${issueInst.length} · 离线 ${fleet.filter(r=>!online(r.h)).length}</div>
+      <div class="ops-mod-links"><a href="#instances">全部实例</a><a data-hosts href="#instances">主机视图</a><a href="#agent">接入服务器</a></div>
+    </article>
+    <article class="ops-mod">
+      <div class="ops-mod-head"><a class="ops-mod-title" href="#monitor-hub"><svg class="icon" viewBox="0 0 24 24"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg>监控中心</a><span class="ops-mod-stat">${onlineHostCnt} 台在线</span></div>
+      <div class="ops-mod-desc">连接最高 ${maxConnRow?pct(maxConnRow.connPct):'—'} · 数据盘最高 ${maxDiskRow?pct(maxDiskRow.disk):'—'}</div>
+      <div class="ops-mod-links"><a href="#monitor-hub">多实例对比</a><a href="#monitor-hub">负载排行</a></div>
+    </article>
+    <article class="ops-mod">
+      <div class="ops-mod-head"><a class="ops-mod-title" href="#alerts"><svg class="icon" viewBox="0 0 24 24"><path d="M18 8a6 6 0 1 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/></svg>告警中心</a><span class="ops-mod-stat ${crit?'is-red':firing?'is-alert':''}">${firing?firing+' 条触发':'运行正常'}</span></div>
+      <div class="ops-mod-desc">${firing?`严重 ${crit} · 警告 ${warn}`:'当前无活跃告警，7 条内置规则持续评估中'}</div>
+      <div class="ops-mod-links"><a href="#alerts">活跃告警</a><a href="#alerts">历史事件</a><a href="#settings">阈值设置</a></div>
+    </article>
+    <article class="ops-mod">
+      <div class="ops-mod-head"><a class="ops-mod-title" href="#inspect-hub"><svg class="icon" viewBox="0 0 24 24"><path d="M12 3 4 6v6c0 5 3.5 8.5 8 9 4.5-.5 8-4 8-9V6l-8-3Z"/><path d="m9 12 2 2 4-4"/></svg>智能巡检</a><span class="ops-mod-stat ${insSum?.critical?'is-red':''}">${insTotal!=null?insTotal+' 项发现':'查看汇总'}</span></div>
+      <div class="ops-mod-desc">${insSum?`严重 ${insSum.critical} · 警告 ${insSum.warning} · 建议 ${insSum.info}`:'汇总参数基线、无主键表、未用索引与主从风险'}</div>
+      <div class="ops-mod-links"><a href="#inspect-hub">风险清单</a><a href="#inspect-hub">全量巡检</a></div>
+    </article>
+    <article class="ops-mod">
+      <div class="ops-mod-head"><a class="ops-mod-title" href="#backup"><svg class="icon" viewBox="0 0 24 24"><path d="M4 7v10c0 2 3.6 3.5 8 3.5s8-1.5 8-3.5V7"/><ellipse cx="12" cy="7" rx="8" ry="3"/></svg>备份管理</a><span class="ops-mod-stat ${bkRep?.today_failed?'is-red':''}">${bkRep?`今日 ${bkRep.today_success||0}/${bkDone}`:'查看概览'}</span></div>
+      <div class="ops-mod-desc">${bkRep?`已启用计划 ${bkRep.enabled_plans||0} · 近 7 天成功率 ${bkRep.success_rate_7d!=null?bkRep.success_rate_7d+'%':'—'}`:'NAS 三道防呆校验 · mysqldump 流式压缩直写'}</div>
+      <div class="ops-mod-links"><a href="#backup">备份概览</a><a href="#backup">备份计划</a><a href="#backup">备份日志</a></div>
+    </article>
+    <article class="ops-mod">
+      <div class="ops-mod-head"><a class="ops-mod-title" href="#agent"><svg class="icon" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="m8 10 2.5 2L8 14m4.5 0H16"/></svg>Agent 与平台</a><span class="ops-mod-stat">${agentVersion?'v'+esc(agentVersion):'—'}</span></div>
+      <div class="ops-mod-desc">在线 ${onlineHostCnt}/${hosts.length} · ${upgradable?'可升级 '+upgradable+' 台':'全部已为最新版本'}</div>
+      <div class="ops-mod-links"><a href="#agent">Agent 管理</a><a href="#settings">系统设置</a><a href="#users">用户管理</a></div>
+    </article>
+  </div>`
+
+  const alertRows=active.slice(0,5).map(a=>`<a class="ops-alert-row" href="${a.uid?'#instance/'+encodeURIComponent(a.uid)+'/overview':'#alerts'}" title="${esc(stamp(a.first_at))}">
+    <span class="ops-alert-main"><b>${esc(a.rule_name)}</b><small>${esc(a.target)} · ${esc(a.value)}</small></span>
+    <span class="ops-tag ${a.severity==='critical'?'crit':'warn'}">${a.severity==='critical'?'严重':'警告'}</span></a>`).join('')
+
+  const aside=`<div class="ops-aside">
+    <section class="ops-card">
+      <div class="ops-card-head"><h2>最近告警事件 <span>(${firing})</span></h2><a href="#alerts">告警中心</a></div>
+      ${alertData.failed?'<div class="ops-calm">告警读取失败，请刷新</div>':alertRows||'<div class="ops-calm">暂无触发中的告警</div>'}
+    </section>
+    <section id="resource-top" class="ops-card"></section>
+  </div>`
+
+  box.innerHTML=`<div class="pagehead"><h1>工作台</h1><div class="flex"><a class="button" href="#settings">告警设置</a><a class="button primary" href="#agent">+ 接入服务器</a></div></div>
+    ${kpis}${quick}<div class="ops-layout">${modules}${aside}</div>`
   renderRanks()
   box.querySelectorAll('a[href="#instances"]').forEach(a=>a.onclick=()=>{
     reset();assetView=a.hasAttribute('data-hosts')?'hosts':'instances';page=lastScroll=0
   })
-  box.querySelectorAll('[data-level]').forEach(b=>b.onclick=()=>{
-    reset();filter=b.dataset.level;assetView='instances';page=lastScroll=0;location.hash='instances'
-  })
+  if(!fromExtra)fetchHomeExtra()
 }
 function renderAlerts(){
   const box=byId('alerts')
@@ -664,11 +738,9 @@ function renderMonitorHub(){
   const valid=fleet.filter(r=>r.i.uid)
   if(!hubChosen){hubChosen=new Set(valid.filter(r=>online(r.h)).slice(0,4).map(r=>r.i.uid))}
   hubChosen=new Set(valid.filter(r=>hubChosen.has(r.i.uid)).map(r=>r.i.uid))
-  const checks=valid.map(r=>{
-    const checked=hubChosen.has(r.i.uid)
-    const cIdx=[...hubChosen].indexOf(r.i.uid)
-    const dot=checked?`<span class="hub-dot" style="background:${HUB_COLORS[cIdx%HUB_COLORS.length]}"></span>`:''
-    return `<label class="hub-check"><input type="checkbox" data-hub-uid="${esc(r.i.uid)}"${checked?' checked':''}>${dot}${esc(label(r))}</label>`
+  const chosenList=[...hubChosen].map((uid,idx)=>{
+    const r=valid.find(x=>x.i.uid===uid)
+    return r?`<span class="hub-chip"><i style="background:${HUB_COLORS[idx%HUB_COLORS.length]}"></i><b>${esc(label(r))}</b><button type="button" data-hub-rm="${esc(uid)}" aria-label="移除 ${esc(label(r))}">×</button></span>`:''
   }).join('')
   const metricBtns=Object.entries(HUB_METRICS).map(([k,m])=>`<button type="button" data-hub-metric="${k}" aria-pressed="${k===hubMetric}">${m.label}</button>`).join('')
   const winBtns=[[900,'15分'],[3600,'1小时'],[21600,'6小时'],[86400,'24小时']].map(([v,l])=>`<button type="button" data-hub-win="${v}" aria-pressed="${v===hubWindow}">${l}</button>`).join('')
@@ -676,14 +748,28 @@ function renderMonitorHub(){
   const rankRows=valid.map(resourceRow)
   const sortKey={cpu:x=>x.cpu??-1,mem:x=>x.mem??-1,disk:x=>x.disk??-1,conn:x=>x.connPct??-1,run:x=>x.run??-1}[hubSort]||(x=>x.cpu??-1)
   rankRows.sort((a,b)=>sortKey(b)-sortKey(a))
+  const sortedValid=[...valid].sort((a,b)=>label(a).localeCompare(label(b)))
 
-  box.innerHTML=`<div class="pagehead"><h1>监控中心</h1><span class="muted">最多勾选 5 个实例同图叠加对比</span></div>
+  box.innerHTML=`<div class="pagehead"><h1>监控中心</h1><span class="muted">已选 ${hubChosen.size} / 5 个实例叠加对比</span></div>
     <section class="panel" style="margin-bottom:16px">
       <div class="panel-head">
         <div class="segmented" role="group" aria-label="对比指标">${metricBtns}</div>
         <div class="segmented" role="group" aria-label="时间范围">${winBtns}</div>
       </div>
-      <div class="hub-checks">${checks||'<span class="muted">暂无已接入实例</span>'}</div>
+      <div class="hub-picker-bar">
+        <div class="hub-chips">${chosenList||'<span class="muted">未选择实例，请从右侧添加或在下方排行勾选</span>'}</div>
+        <div class="hub-picker-actions">
+          <details class="hub-drop" id="hub-drop">
+            <summary class="button">+ 选择实例（${valid.length}）</summary>
+            <div class="hub-drop-panel">
+              <input type="search" id="hub-drop-q" placeholder="搜索主机名、IP 或端口…" autocomplete="off">
+              <div class="hub-drop-list" id="hub-drop-list"></div>
+            </div>
+          </details>
+          <button type="button" class="button" id="hub-top5">选当前 Top 5</button>
+          <button type="button" class="button" id="hub-clear"${hubChosen.size?'':' disabled'}>清空</button>
+        </div>
+      </div>
       <div id="hub-chart"></div>
     </section>
     <section class="panel">
@@ -696,24 +782,60 @@ function renderMonitorHub(){
           <option value="run"${hubSort==='run'?' selected':''}>按活跃线程降序</option>
         </select>
       </div>
-      ${rowsTable(['实例','地址','状态','CPU','内存','数据盘','连接 / 上限','活跃线程','BP 命中率','操作'],rankRows.map(x=>[
-        `<a href="${nodeLink(x.r,'monitor')}"><b>${esc(label(x.r))}</b></a>`,
-        esc(addr(x.r)),badge(...x.r.state),meter(x.cpu,'CPU'),meter(x.mem,'内存'),meter(x.disk,'数据盘'),
-        `${esc(x.connText)}${Number.isFinite(x.connPct)?' ('+x.connPct+'%)':''}`,
-        esc(x.run??'—'),Number.isFinite(x.hit)?x.hit.toFixed(2)+'%':'—',
-        `<a href="${nodeLink(x.r,'monitor')}">详细监控</a>`
-      ]))}
+      ${rowsTable(['实例','地址','状态','CPU','内存','数据盘','连接 / 上限','活跃线程','BP 命中率','操作'],rankRows.map(x=>{
+        const picked=hubChosen.has(x.r.i.uid)
+        return [
+          `<a href="${nodeLink(x.r,'monitor')}"><b>${esc(label(x.r))}</b></a>`,
+          esc(addr(x.r)),badge(...x.r.state),meter(x.cpu,'CPU'),meter(x.mem,'内存'),meter(x.disk,'数据盘'),
+          `${esc(x.connText)}${Number.isFinite(x.connPct)?' ('+x.connPct+'%)':''}`,
+          esc(x.run??'—'),Number.isFinite(x.hit)?x.hit.toFixed(2)+'%':'—',
+          `<div class="ops"><button type="button" data-hub-toggle="${esc(x.r.i.uid)}">${picked?'移出对比':'加入对比'}</button><a href="${nodeLink(x.r,'monitor')}">详情</a></div>`
+        ]
+      }))}
     </section>`
+
+  const renderDropList=(q='')=>{
+    const kw=q.trim().toLowerCase()
+    const matched=sortedValid.filter(r=>!kw||label(r).toLowerCase().includes(kw)||addr(r).toLowerCase().includes(kw))
+    const listEl=byId('hub-drop-list')
+    if(!listEl)return
+    listEl.innerHTML=matched.length?matched.map(r=>{
+      const uid=r.i.uid, checked=hubChosen.has(uid)
+      return `<label class="hub-drop-item"><input type="checkbox" data-hub-uid="${esc(uid)}"${checked?' checked':''}><span><b>${esc(label(r))}</b><small>${esc(addr(r))}</small></span>${online(r.h)?'':'<em>离线</em>'}</label>`
+    }).join(''):'<div class="ops-calm">无匹配实例</div>'
+    listEl.querySelectorAll('[data-hub-uid]').forEach(cb=>cb.onchange=()=>{
+      if(cb.checked){
+        if(hubChosen.size>=5){cb.checked=false;say('最多同时对比 5 个实例');return}
+        hubChosen.add(cb.dataset.hubUid)
+      }else hubChosen.delete(cb.dataset.hubUid)
+      renderMonitorHub()
+    })
+  }
+  renderDropList()
+  const drop=byId('hub-drop'), qInput=byId('hub-drop-q')
+  drop.ontoggle=()=>{if(drop.open)setTimeout(()=>qInput?.focus(),0)}
+  qInput.oninput=()=>renderDropList(qInput.value)
 
   box.querySelectorAll('[data-hub-metric]').forEach(b=>b.onclick=()=>{hubMetric=b.dataset.hubMetric;renderMonitorHub()})
   box.querySelectorAll('[data-hub-win]').forEach(b=>b.onclick=()=>{hubWindow=Number(b.dataset.hubWin);renderMonitorHub()})
-  box.querySelectorAll('[data-hub-uid]').forEach(cb=>cb.onchange=()=>{
-    if(cb.checked){
-      if(hubChosen.size>=5){cb.checked=false;say('最多同时对比 5 个实例');return}
-      hubChosen.add(cb.dataset.hubUid)
-    }else hubChosen.delete(cb.dataset.hubUid)
+  box.querySelectorAll('[data-hub-rm]').forEach(b=>b.onclick=()=>{hubChosen.delete(b.dataset.hubRm);renderMonitorHub()})
+  box.querySelectorAll('[data-hub-toggle]').forEach(b=>b.onclick=()=>{
+    const uid=b.dataset.hubToggle
+    if(hubChosen.has(uid))hubChosen.delete(uid)
+    else{
+      if(hubChosen.size>=5){say('最多同时对比 5 个实例');return}
+      hubChosen.add(uid)
+    }
     renderMonitorHub()
   })
+  byId('hub-top5').onclick=()=>{
+    const keyMap={cpu:x=>x.cpu??-1,mem:x=>x.mem??-1,conn:x=>x.connPct??-1,qps:x=>x.run??-1,io:x=>x.disk??-1}
+    const fn=keyMap[hubMetric]||sortKey
+    const top5=valid.filter(r=>online(r.h)).map(resourceRow).sort((a,b)=>fn(b)-fn(a)).slice(0,5)
+    hubChosen=new Set(top5.map(x=>x.r.i.uid))
+    renderMonitorHub()
+  }
+  byId('hub-clear').onclick=()=>{hubChosen.clear();renderMonitorHub()}
   byId('hub-sort').onchange=e=>{hubSort=e.target.value;renderMonitorHub()}
   loadHubSeries()
 }

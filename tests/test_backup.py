@@ -27,11 +27,16 @@ class BackupTest(unittest.TestCase):
         self.uid = report["instances"][0]["uid"]
         self.db.execute("INSERT INTO hosts VALUES(?,?,?)", (self.hid, self.now, json.dumps(report)))
 
-    def test_policy_validation_and_xtrabackup_placeholder(self):
+    def test_policy_validation_and_xtrabackup_engine(self):
         with self.assertRaises(backup.BackupError):
-            backup.save_policy(self.db, {"uid": self.uid, "engine": "xtrabackup", "nas_dir": "/mnt/smb/bk"}, self.now)
+            backup.save_policy(self.db, {"uid": self.uid, "engine": "unknown_engine", "nas_dir": "/mnt/smb/bk"}, self.now)
         with self.assertRaises(backup.BackupError):
             backup.save_policy(self.db, {"uid": self.uid, "nas_dir": "relative/path"}, self.now)
+        xb = backup.save_policy(self.db, {
+            "uid": self.uid, "enabled": True, "engine": "xtrabackup",
+            "schedule_time": "03:00", "nas_dir": "/mnt/smb/mysql-backup/", "retain_days": 7,
+        }, self.now)
+        self.assertEqual(xb["engine"], "xtrabackup")
         pol = backup.save_policy(self.db, {
             "uid": self.uid, "enabled": True, "engine": "mysqldump",
             "schedule_time": "02:30", "nas_dir": "/mnt/smb/mysql-backup/", "retain_days": 7,

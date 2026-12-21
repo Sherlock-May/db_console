@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -122,6 +123,91 @@ func findMysqldump(basedir string) (string, error) {
 	return "", errors.New("未在本机找到 mysqldump 可执行程序，请确认 MySQL 客户端路径")
 }
 
+func findXtrabackup() (string, error) {
+	if p, err := exec.LookPath("xtrabackup"); err == nil {
+		return p, nil
+	}
+	for _, p := range []string{"/usr/bin/xtrabackup", "/usr/local/bin/xtrabackup", "/usr/local/xtrabackup/bin/xtrabackup"} {
+		if st, err := os.Stat(p); err == nil && !st.IsDir() && st.Mode()&0111 != 0 {
+			return p, nil
+		}
+	}
+	return "", errors.New("未在本机找到 xtrabackup 可执行程序，请先安装 Percona XtraBackup（5.7 装 2.4，8.0 装 8.0）")
+}
+
+var xbVerRe = regexp.MustCompile(`(\d+)\.(\d+)(?:\.(\d+))?`)
+
+func checkXtrabackupVersion(ctx context.Context, xbBin, mysqlVer string) (string, error) {
+	vCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(vCtx, xbBin, "--version").CombinedOutput()
+	text := strings.TrimSpace(string(out))
+	if err != nil && text == "" {
+		return "", fmt.Errorf("无法检测 xtrabackup 版本: %v", err)
+	}
+	m := xbVerRe.FindStringSubmatch(text)
+	if len(m) < 3 {
+		return text, nil
+	}
+	xbMajor, _ := strconv.Atoi(m[1])
+	xbVerStr := m[1] + "." + m[2]
+	if len(m) > 3 && m[3] != "" {
+		xbVerStr += "." + m[3]
+	}
+	if strings.HasPrefix(mysqlVer, "8.") && xbMajor < 8 {
+		return xbVerStr, fmt.Errorf("MySQL %s 须使用 Percona XtraBackup 8.0（当前本机为 %s）", mysqlVer, xbVerStr)
+	}
+	if strings.HasPrefix(mysqlVer, "5.") && xbMajor >= 8 {
+		return xbVerStr, fmt.Errorf("MySQL %s 须使用 Percona XtraBackup 2.4（当前本机为 %s）", mysqlVer, xbVerStr)
+	}
+	return xbVerStr, nil
+}
+
+func findMysqldDefaultsFile(endpoint, sockVar string) string {
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		return ""
+	}
+	var fallback string
+	for _, e := range entries {
+		if !e.IsDir() || e.Name()[0] < '0' || e.Name()[0] > '9' {
+			continue
+		}
+		raw, err := os.ReadFile(filepath.Join("/proc", e.Name(), "cmdline"))
+		if err != nil || len(raw) == 0 {
+			continue
+		}
+		parts := strings.Split(string(raw), "\x00")
+		base := filepath.Base(parts[0])
+		if base != "mysqld" && base != "mariadbd" {
+			continue
+		}
+		defFile := ""
+		matched := false
+		for i, a := range parts {
+			if strings.HasPrefix(a, "--defaults-file=") {
+				defFile = strings.TrimPrefix(a, "--defaults-file=")
+			} else if a == "--defaults-file" && i+1 < len(parts) {
+				defFile = parts[i+1]
+			}
+			if (endpoint != "" && strings.Contains(a, endpoint)) || (sockVar != "" && strings.Contains(a, sockVar)) {
+				matched = true
+			}
+		}
+		if defFile != "" {
+			if st, err := os.Stat(defFile); err == nil && !st.IsDir() {
+				if matched {
+					return defFile
+				}
+				if fallback == "" {
+					fallback = defFile
+				}
+			}
+		}
+	}
+	return fallback
+}
+
 func backupTag(hostName, ip, endpoint string) string {
 	clean := func(s string) string {
 		s = strings.TrimSpace(s)
@@ -158,7 +244,8 @@ func cleanupOldBackups(dir, tag string, retainDays int, keepName string) int {
 	removed := 0
 	for _, e := range entries {
 		name := e.Name()
-		if e.IsDir() || name == keepName || !strings.HasSuffix(name, ".sql.gz") || (tag != "" && !strings.HasPrefix(name, prefix)) {
+		isBkFile := strings.HasSuffix(name, ".sql.gz") || strings.HasSuffix(name, ".xbstream.gz")
+		if e.IsDir() || name == keepName || !isBkFile || (tag != "" && !strings.HasPrefix(name, prefix)) {
 			continue
 		}
 		info, err := e.Info()
@@ -197,8 +284,9 @@ func runBackup(ctx context.Context, task backupTask, hostName, ip string) object
 	}
 	defer backupMu.Unlock()
 
-	if task.Engine != "" && task.Engine != "mysqldump" {
-		return fail("物理热备 (xtrabackup) 暂未开放，请选用逻辑备份 (mysqldump)", "")
+	engine := first(task.Engine, "mysqldump")
+	if engine != "mysqldump" && engine != "xtrabackup" {
+		return fail("不支持的备份方式: "+engine, "")
 	}
 	if strings.TrimSpace(task.NASDir) == "" {
 		return fail("未配置 NAS 备份目录", "")
@@ -256,16 +344,11 @@ func runBackup(ctx context.Context, task backupTask, hostName, ip string) object
 	if err != nil {
 		return fail("备份账号 (backup) 登录 MySQL 失败，请确认已执行建号与授权 SQL", err.Error())
 	}
-	var basedir, logBin, sockVar string
-	_ = db.QueryRowContext(ctx, "SELECT @@basedir, @@log_bin, @@socket").Scan(&basedir, &logBin, &sockVar)
+	var basedir, datadir, logBin, sockVar, mysqlVer string
+	_ = db.QueryRowContext(ctx, "SELECT @@basedir, @@datadir, @@log_bin, @@socket, @@version").Scan(&basedir, &datadir, &logBin, &sockVar, &mysqlVer)
 	db.Close()
 
-	dumpBin, err := findMysqldump(basedir)
-	if err != nil {
-		return fail(err.Error(), "basedir="+basedir)
-	}
-
-	// Create 0600 temporary defaults-extra-file so password never appears in ps -ef
+	// Create 0600 temporary config file so password never appears in ps -ef
 	cnfFile, err := os.CreateTemp("/tmp", "cmdb-bk-*.cnf")
 	if err != nil {
 		return fail("无法创建临时凭据文件", err.Error())
@@ -273,30 +356,100 @@ func runBackup(ctx context.Context, task backupTask, hostName, ip string) object
 	cnfPath := cnfFile.Name()
 	defer os.Remove(cnfPath)
 	_ = cnfFile.Chmod(0600)
-	_, _ = fmt.Fprintf(cnfFile, "[client]\nuser=%s\npassword=%q\n", user, pass)
-	_ = cnfFile.Close()
 
-	args := []string{"--defaults-extra-file=" + cnfPath}
-	if sockVar != "" {
-		if _, err := os.Stat(sockVar); err == nil {
-			args = append(args, "--socket="+sockVar)
+	var execBin string
+	var args []string
+	var ext, toolLabel string
+
+	if engine == "xtrabackup" {
+		xbBin, err := findXtrabackup()
+		if err != nil {
+			_ = cnfFile.Close()
+			return fail(err.Error(), "")
 		}
-	}
-	if len(args) == 1 {
-		if strings.HasPrefix(task.Endpoint, "/") {
-			args = append(args, "--socket="+task.Endpoint)
+		xbVer, err := checkXtrabackupVersion(ctx, xbBin, mysqlVer)
+		if err != nil {
+			_ = cnfFile.Close()
+			return fail(err.Error(), "MySQL="+mysqlVer)
+		}
+		execBin = xbBin
+		ext = ".xbstream.gz"
+		toolLabel = fmt.Sprintf("xtrabackup %s (parallel=2)", xbVer)
+
+		// Merge original my.cnf (if found) with [client] credentials into single 0600 temp file
+		// so --defaults-file and --defaults-extra-file never conflict.
+		origCnf := findMysqldDefaultsFile(task.Endpoint, sockVar)
+		if origCnf != "" {
+			if raw, err := os.ReadFile(origCnf); err == nil {
+				_, _ = cnfFile.Write(raw)
+				_, _ = fmt.Fprintln(cnfFile, "")
+			}
+			args = append(args, "--defaults-file="+cnfPath)
 		} else {
-			args = append(args, "-h", "127.0.0.1", "-P", task.Endpoint)
+			args = append(args, "--defaults-extra-file="+cnfPath)
 		}
+		_, _ = fmt.Fprintf(cnfFile, "[client]\nuser=%s\npassword=%q\n", user, pass)
+		_ = cnfFile.Close()
+
+		tmpDir, err := os.MkdirTemp("/tmp", "cmdb-xb-*")
+		if err != nil {
+			return fail("无法创建临时工作目录", err.Error())
+		}
+		defer os.RemoveAll(tmpDir)
+
+		args = append(args, "--backup", "--stream=xbstream", "--parallel=2", "--target-dir="+tmpDir)
+		if datadir != "" && origCnf == "" {
+			args = append(args, "--datadir="+datadir)
+		}
+		hasConn := false
+		if sockVar != "" {
+			if _, err := os.Stat(sockVar); err == nil {
+				args = append(args, "--socket="+sockVar)
+				hasConn = true
+			}
+		}
+		if !hasConn {
+			if strings.HasPrefix(task.Endpoint, "/") {
+				args = append(args, "--socket="+task.Endpoint)
+			} else {
+				args = append(args, "--host=127.0.0.1", "--port="+task.Endpoint)
+			}
+		}
+	} else {
+		dumpBin, err := findMysqldump(basedir)
+		if err != nil {
+			_ = cnfFile.Close()
+			return fail(err.Error(), "basedir="+basedir)
+		}
+		execBin = dumpBin
+		ext = ".sql.gz"
+		toolLabel = filepath.Base(dumpBin)
+
+		_, _ = fmt.Fprintf(cnfFile, "[client]\nuser=%s\npassword=%q\n", user, pass)
+		_ = cnfFile.Close()
+
+		args = []string{"--defaults-extra-file=" + cnfPath}
+		if sockVar != "" {
+			if _, err := os.Stat(sockVar); err == nil {
+				args = append(args, "--socket="+sockVar)
+			}
+		}
+		if len(args) == 1 {
+			if strings.HasPrefix(task.Endpoint, "/") {
+				args = append(args, "--socket="+task.Endpoint)
+			} else {
+				args = append(args, "-h", "127.0.0.1", "-P", task.Endpoint)
+			}
+		}
+		args = append(args, "--single-transaction", "--quick")
+		if logBin == "1" || strings.EqualFold(logBin, "ON") {
+			args = append(args, "--master-data=2")
+		}
+		args = append(args, "--hex-blob", "--max-allowed-packet=64M", "--all-databases")
 	}
-	args = append(args, "--single-transaction", "--quick")
-	if logBin == "1" || strings.EqualFold(logBin, "ON") {
-		args = append(args, "--master-data=2")
-	}
-	args = append(args, "--hex-blob", "--max-allowed-packet=64M", "--all-databases")
 
 	stamp := time.Now().Format("20060102_150405")
-	finalPath := filepath.Join(subDir, fmt.Sprintf("%s_%s.sql.gz", tag, stamp))
+	finalPath := filepath.Join(subDir, fmt.Sprintf("%s_%s%s", tag, stamp, ext))
 	tmpPath := finalPath + ".tmp"
 	outFile, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0640)
 	if err != nil {
@@ -305,12 +458,12 @@ func runBackup(ctx context.Context, task backupTask, hostName, ip string) object
 
 	runCtx, runCancel := context.WithTimeout(ctx, 4*time.Hour)
 	defer runCancel()
-	cmd := exec.CommandContext(runCtx, dumpBin, args...)
+	cmd := exec.CommandContext(runCtx, execBin, args...)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		outFile.Close()
 		_ = os.Remove(tmpPath)
-		return fail("无法创建 mysqldump 输出管道", err.Error())
+		return fail("无法创建备份输出管道", err.Error())
 	}
 	var stderr bytes.Buffer
 	cmd.Stderr = &limitedWriter{buf: &stderr, max: 8192}
@@ -318,7 +471,7 @@ func runBackup(ctx context.Context, task backupTask, hostName, ip string) object
 	if err := cmd.Start(); err != nil {
 		outFile.Close()
 		_ = os.Remove(tmpPath)
-		return fail("启动 mysqldump 失败: "+err.Error(), "")
+		return fail("启动 "+engine+" 失败: "+err.Error(), "")
 	}
 
 	gz, _ := gzip.NewWriterLevel(outFile, gzip.BestSpeed)
@@ -342,7 +495,7 @@ func runBackup(ctx context.Context, task backupTask, hostName, ip string) object
 				}
 			}
 		}
-		return fail("mysqldump 执行失败", errText)
+		return fail(engine+" 执行失败", errText)
 	}
 
 	info, err := os.Stat(tmpPath)
@@ -357,7 +510,7 @@ func runBackup(ctx context.Context, task backupTask, hostName, ip string) object
 
 	removed := cleanupOldBackups(subDir, tag, task.RetainDays, filepath.Base(finalPath))
 	now := time.Now().Unix()
-	note := fmt.Sprintf("NAS 挂载点 %s (%s) · 命令: %s · 清理过期备份 %d 份", mnt.Path, mnt.FSType, filepath.Base(dumpBin), removed)
+	note := fmt.Sprintf("NAS 挂载点 %s (%s) · 命令: %s · 清理过期备份 %d 份", mnt.Path, mnt.FSType, toolLabel, removed)
 	if warn := strings.TrimSpace(stderr.String()); warn != "" {
 		note += "\n" + warn
 	}
