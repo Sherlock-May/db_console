@@ -4,7 +4,7 @@
     "CREATE USER IF NOT EXISTS 'backup'@'127.0.0.1' IDENTIFIED BY 'Bk@2026';",
     "GRANT SELECT, SHOW VIEW, TRIGGER, EVENT, LOCK TABLES, RELOAD, PROCESS, REPLICATION CLIENT ON *.* TO 'backup'@'localhost';",
     "GRANT SELECT, SHOW VIEW, TRIGGER, EVENT, LOCK TABLES, RELOAD, PROCESS, REPLICATION CLIENT ON *.* TO 'backup'@'127.0.0.1';",
-    "-- 若为 MySQL 8.0 且使用物理热备 (xtrabackup)，需额外执行下方 2 行：",
+    "-- 若为 MySQL 8.0 且使用物理备份，需额外执行下方 2 行：",
     "-- GRANT BACKUP_ADMIN ON *.* TO 'backup'@'localhost';",
     "-- GRANT BACKUP_ADMIN ON *.* TO 'backup'@'127.0.0.1';",
     'FLUSH PRIVILEGES;'
@@ -26,6 +26,7 @@
     const m = Math.floor(s / 60), r = s % 60
     return m + ' 分 ' + r + ' 秒'
   }
+  const engineLabel = e => ({mysqldump:'逻辑备份', xtrabackup:'物理备份'}[e] || e || '逻辑备份')
   const statusBadge = st => ({
     success: badge('成功', 'ok'),
     failed: badge('失败', 'warn'),
@@ -74,8 +75,8 @@
           <label class="set-field full set-check"><input type="checkbox" name="enabled"${p.enabled ? ' checked' : ''}> 每日自动备份（按目标主机时间执行）</label>
           <label class="set-field full">备份方式
             <select name="engine">
-              <option value="mysqldump"${(p.engine||'mysqldump')==='mysqldump'?' selected':''}>逻辑备份 (mysqldump · 流式 .sql.gz)</option>
-              <option value="xtrabackup"${p.engine==='xtrabackup'?' selected':''}>物理热备 (xtrabackup · 流式 .xbstream.gz)</option>
+              <option value="mysqldump"${(p.engine||'mysqldump')==='mysqldump'?' selected':''}>逻辑备份</option>
+              <option value="xtrabackup"${p.engine==='xtrabackup'?' selected':''}>物理备份</option>
             </select>
           </label>
           <label class="set-field">每日执行时间<input type="time" name="schedule_time" value="${esc(p.schedule_time || '02:30')}" placeholder="02:30" maxlength="5" required></label>
@@ -154,7 +155,7 @@
       <div class="slow-opt-body">
         <div class="slow-opt-metrics">
           <span>实例 <b>${esc(run.target)}</b></span>
-          <span>方式 <b>${run.trigger === 'manual' ? '手动' : '定时'} / ${esc(run.engine)}</b></span>
+          <span>方式 <b>${run.trigger === 'manual' ? '手动' : '定时'} / ${esc(engineLabel(run.engine))}</b></span>
           <span>开始 <b>${esc(stamp(run.started_at))}</b></span>
           <span>耗时 <b>${fmtDur(run.duration)}</b></span>
           <span>大小 <b>${run.file_size ? fmtSize(run.file_size) : '—'}</b></span>
@@ -181,7 +182,7 @@
   const target = it => `<a class="host-link" href="#instance/${esc(it.uid)}/overview">${esc(it.hostname)}</a>${sub([it.ip,it.endpoint].filter(Boolean).join(':'))}`
   const result = run => run ? `${statusBadge(run.status)} ${link('log',run.id,'日志')}` : '<span class="muted">未执行</span>'
   const plan = p => !p ? '<span class="muted">未配置</span>' :
-    (p.enabled ? '每日 ' + esc(p.schedule_time) : '定时已关闭') + sub(`${p.engine} · 保留 ${p.retain_days} 天`)
+    (p.enabled ? '每日 ' + esc(p.schedule_time) : '定时已关闭') + sub(`${engineLabel(p.engine)} · 保留 ${p.retain_days} 天`)
 
   function nasAddress(device) {
     // CIFS: //host/share, NFS: host:/export, SSHFS: user@host:/path
@@ -274,7 +275,7 @@
       `<button class="bk-stat" data-summary="${key}"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="${path}"/></svg>
         <span>${name}<strong>${value}</strong><span>${note}</span></span></button>`).join('')
     const recent = runs.slice(0,8).map(r=>{
-      const kind = {mysqldump:'逻辑备份',xtrabackup:'物理备份'}[r.engine] || r.engine
+      const kind = engineLabel(r.engine)
       const note = r.error || ({success:'执行成功',queued:'等待 Agent 接收',running:'正在备份',failed:'执行失败'})[r.status] || '查看详情'
       return [`<b class="bk-path">${esc(r.target)}</b>`,badge(esc(kind),'blue'),esc(stamp(r.started_at)),
         r.finished_at?fmtDur(r.duration):'—',r.file_size?fmtSize(r.file_size):'—',statusBadge(r.status),
@@ -326,7 +327,7 @@
         select('trigger','方式',filterTrigger,[['schedule','定时'],['manual','手动']])+'<button class="button" id="bk-clear">重置</button></div>'
       body = '<section class="panel">' + head((todayOnly?'今日执行记录（':'执行记录（')+filtered.length+'）',bar) +
         (filtered.length ? rowsTable(['目标实例','开始时间','触发方式','大小 / 耗时','状态','文件 / 说明','操作'],filtered.map(r=>[
-          `<b class="bk-path">${esc(r.target)}</b>`,esc(stamp(r.started_at)),(r.trigger==='manual'?'手动':'定时')+sub(r.engine),
+          `<b class="bk-path">${esc(r.target)}</b>`,esc(stamp(r.started_at)),(r.trigger==='manual'?'手动':'定时')+sub(engineLabel(r.engine)),
           (r.file_size ? fmtSize(r.file_size) : '—') + sub(r.finished_at ? fmtDur(r.duration) : '—'),statusBadge(r.status),
           `<span class="bk-note ${r.error?'bk-error':''}">${esc(r.error || r.file_path?.split('/').pop() || r.log || '—')}</span>`,
           link('log',r.id,'查看日志')
@@ -371,9 +372,9 @@
       const item = instances.find(it=>it.uid===b.dataset.bkRun)
       if (!item?.policy) return
       const ok = await confirmModal({
-        title: '立即执行逻辑备份',
+        title: '立即执行' + engineLabel(item.policy.engine),
         subtitle: item.target,
-        pairs: [['目标实例', item.target], ['保存目录', item.policy.nas_dir], ['保留天数', item.policy.retain_days + ' 天']],
+        pairs: [['目标实例', item.target], ['备份方式', engineLabel(item.policy.engine)], ['保存目录', item.policy.nas_dir], ['保留天数', item.policy.retain_days + ' 天']],
         note: '备份将在目标机后台流式压缩直写 NAS，完成后自动清理超期旧备份。',
         confirmText: '立即备份',
       })

@@ -491,7 +491,7 @@ function renderDashboard(fromExtra=false){
     </article>
     <article class="ops-mod">
       <div class="ops-mod-head"><a class="ops-mod-title" href="#backup"><svg class="icon" viewBox="0 0 24 24"><path d="M4 7v10c0 2 3.6 3.5 8 3.5s8-1.5 8-3.5V7"/><ellipse cx="12" cy="7" rx="8" ry="3"/></svg>备份管理</a><span class="ops-mod-stat ${bkRep?.today_failed?'is-red':''}">${bkRep?`今日 ${bkRep.today_success||0}/${bkDone}`:'查看概览'}</span></div>
-      <div class="ops-mod-desc">${bkRep?`已启用计划 ${bkRep.enabled_plans||0} · 近 7 天成功率 ${bkRep.success_rate_7d!=null?bkRep.success_rate_7d+'%':'—'}`:'NAS 三道防呆校验 · mysqldump 流式压缩直写'}</div>
+      <div class="ops-mod-desc">${bkRep?`已启用计划 ${bkRep.enabled_plans||0} · 近 7 天成功率 ${bkRep.success_rate_7d!=null?bkRep.success_rate_7d+'%':'—'}`:'NAS 三道防呆校验 · 支持逻辑备份与物理备份'}</div>
       <div class="ops-mod-links"><a href="#backup">备份概览</a><a href="#backup">备份计划</a><a href="#backup">备份日志</a></div>
     </article>
     <article class="ops-mod">
