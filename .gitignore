@@ -3,7 +3,7 @@ __pycache__/
 *.pyc
 mysql-cmdb-agent.zip
 mysql-cmdb-agent.tar.gz
-percona-xtrabackup-*.tar.gz
+/percona-xtrabackup-*.tar.gz
 .exporter-download/
 compose.override.yaml
 proxy-certs/
