@@ -25,7 +25,7 @@ import (
 	"time"
 )
 
-const version = "2.2.5"
+const version = "2.2.7"
 
 type object = map[string]any
 
@@ -224,7 +224,7 @@ func run(ctx context.Context, once, dry bool) error {
 	defer ticker.Stop()
 	for {
 		payload := object{"hostname": host, "ip": hostIP(url), "id": id, "exporter": "node_exporter", "agent_runtime": "go", "agent_version": version,
-			"features": []string{"slow_log", "inspect_v2", "backup_v1"}, "addresses": interfaceIPs(), "nas_mounts": detectNASMounts()}
+			"features": []string{"slow_log", "inspect_v2", "backup_v1"}, "addresses": interfaceIPs(), "nas_mounts": detectNASMounts(), "xtrabackup_version": detectXtrabackup(ctx)}
 		if err := node.ensure(); err != nil {
 			payload["host_error"] = "node_exporter 无法启动"
 		} else if metrics, err := node.scrape(ctx, "/metrics"); err != nil {

@@ -135,7 +135,30 @@ func findXtrabackup() (string, error) {
 	return "", errors.New("未在本机找到 xtrabackup 可执行程序，请先安装 Percona XtraBackup（5.7 装 2.4，8.0 装 8.0）")
 }
 
-var xbVerRe = regexp.MustCompile(`(\d+)\.(\d+)(?:\.(\d+))?`)
+func detectXtrabackup(ctx context.Context) string {
+	xbBin, err := findXtrabackup()
+	if err != nil {
+		return ""
+	}
+	vCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(vCtx, xbBin, "--version").CombinedOutput()
+	text := strings.TrimSpace(string(out))
+	if err != nil && text == "" {
+		return ""
+	}
+	m := xbVerRe.FindStringSubmatch(text)
+	if len(m) < 3 {
+		return ""
+	}
+	ver := m[1] + "." + m[2]
+	if len(m) > 3 && m[3] != "" {
+		ver += "." + m[3]
+	}
+	return ver
+}
+
+var xbVerRe = regexp.MustCompile(`(?i)version\s+(\d+)\.(\d+)(?:\.(\d+))?`)
 
 func checkXtrabackupVersion(ctx context.Context, xbBin, mysqlVer string) (string, error) {
 	vCtx, cancel := context.WithTimeout(ctx, 5*time.Second)

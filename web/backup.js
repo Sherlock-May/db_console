@@ -79,6 +79,7 @@
               <option value="xtrabackup"${p.engine==='xtrabackup'?' selected':''}>物理备份</option>
             </select>
           </label>
+          <div class="set-field full" id="bk-xb-box" hidden></div>
           <label class="set-field">每日执行时间<input type="time" name="schedule_time" value="${esc(p.schedule_time || '02:30')}" placeholder="02:30" maxlength="5" required></label>
           <label class="set-field">保留天数（1–90 天）<input type="number" name="retain_days" min="1" max="90" value="${p.retain_days || 7}" required></label>
           <label class="set-field full">NAS 备份根目录<input maxlength="240" type="text" name="nas_dir" value="${esc(defaultNas)}" placeholder="/mnt/smb/backup_mysql" required spellcheck="false" aria-describedby="bk-dir-error"><span class="bk-error" id="bk-dir-error" role="alert"></span></label>
@@ -89,7 +90,74 @@
     dlg.onclick = e => { if (e.target === dlg || e.target.closest('[data-c=close]')) dlg.close() }
     dlg.onclose = () => dlg.remove()
     const form = dlg.querySelector('form')
-    const {nas_dir:dir, enabled} = form.elements
+    const {nas_dir:dir, enabled, engine:engSel} = form.elements
+    const xbBox = dlg.querySelector('#bk-xb-box')
+    let curCheck = item.xtrabackup_check || null
+    let needPwd = false, installing = false, installNote = ''
+    function renderXbBox() {
+      if (engSel.value !== 'xtrabackup') { xbBox.hidden = true; xbBox.innerHTML = ''; return }
+      xbBox.hidden = false
+      const c = curCheck || {ok:false, reason:'尚未获取到目标机物理备份工具状态，请先升级 Agent 至最新版或刷新页面。'}
+      if (c.ok) {
+        xbBox.innerHTML = `<div class="bk-xb-card ok"><div><b>物理备份工具已就绪</b><p>${esc(c.reason)}</p></div></div>`
+        return
+      }
+      const canInstall = item.online && c.package_available && c.package_compatible
+      let extra = ''
+      if (!item.online) {
+        extra = `<p class="bk-xb-warn">目标主机当前离线，无法自动安装。</p>`
+      } else if (c.package_warning) {
+        extra = `<p class="bk-xb-warn">${esc(c.package_warning)}</p>`
+      } else if (!c.package_available && c.required_series) {
+        extra = `<p class="bk-xb-warn">平台 packages/ 目录暂未找到 ${esc(c.required_series)} 系列离线安装包。</p>`
+      } else if (canInstall) {
+        if (needPwd) {
+          extra = `<div class="bk-xb-ssh">
+            <input type="text" id="bk-xb-user" value="root" placeholder="SSH 用户名" aria-label="SSH 用户名">
+            <input type="number" id="bk-xb-port" value="22" min="1" max="65535" placeholder="端口" aria-label="SSH 端口">
+            <input type="password" id="bk-xb-pass" placeholder="输入目标机 SSH 密码" aria-label="SSH 密码" autocomplete="off">
+            <button type="button" class="button primary" id="bk-xb-go"${installing?' disabled':''}>${installing?'安装中…':'确认安装'}</button>
+          </div>`
+        } else {
+          extra = `<div class="bk-xb-act"><button type="button" class="button primary" id="bk-xb-go"${installing?' disabled':''}>${installing?'正在远程安装…':'一键帮忙安装（'+esc(c.package_version)+'）'}</button></div>`
+        }
+      }
+      xbBox.innerHTML = `<div class="bk-xb-card warn">
+        <div><b>物理备份工具检测未通过</b><p>${esc(c.reason)}</p>${extra}${installNote?`<p class="bk-xb-note">${esc(installNote)}</p>`:''}</div>
+      </div>`
+      const goBtn = xbBox.querySelector('#bk-xb-go')
+      if (goBtn) goBtn.onclick = async () => {
+        const user = (xbBox.querySelector('#bk-xb-user')?.value || 'root').trim() || 'root'
+        const port = Number(xbBox.querySelector('#bk-xb-port')?.value || 22) || 22
+        const password = xbBox.querySelector('#bk-xb-pass')?.value || ''
+        if (needPwd && !password) { installNote = '请输入目标机 SSH 密码。'; renderXbBox(); return }
+        installing = true
+        installNote = '正在上传离线包并校验版本，请稍候…'
+        renderXbBox()
+        try {
+          const r = await req('/api/backup/install-xtrabackup', {uid: item.uid, user, port, password})
+          if (r.state === 'need_password') {
+            needPwd = true
+            installNote = r.message || 'SSH 免密未通过，请输入目标机密码继续安装。'
+          } else if (r.state === 'installed') {
+            const ver = r.version || c.package_version
+            curCheck = {...c, ok: true, status: 'ok', installed_version: ver, reason: `已就绪：${ver}（匹配 MySQL ${c.mysql_version}）`}
+            item.xtrabackup_check = curCheck
+            needPwd = false
+            installNote = ''
+            say('物理备份工具安装成功（' + ver + '）')
+            load()
+          }
+        } catch (err) {
+          installNote = err.message || '远程安装失败'
+        } finally {
+          installing = false
+          renderXbBox()
+        }
+      }
+    }
+    engSel.onchange = renderXbBox
+    renderXbBox()
     const mounts = (item.nas_mounts || []).map(m => m.path.replace(/\/+$/, ''))
     function checkDir() {
       const path = dir.value.replace(/\/+$/, '')

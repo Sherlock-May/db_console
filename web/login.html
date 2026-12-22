@@ -5,17 +5,35 @@
 <title>登录 · DB Console</title>
 <style>
 *{box-sizing:border-box}
-html{color-scheme:light;background:#f7f8fa;color:#0f172a;font:14px/1.55 "Inter",-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei UI","Segoe UI",sans-serif}
-body{margin:0;min-height:100vh;min-height:100svh;display:grid;place-items:center;padding:24px 16px}
-main{width:min(400px,100%);padding:36px 32px 32px;text-align:left;border:1px solid #e5e7eb;border-radius:12px;background:#ffffff;box-shadow:0 4px 20px rgba(15,23,42,.05)}
+html{color-scheme:light;background:#09111f;color:#0f172a;font:14px/1.55 "Inter",-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei UI","Segoe UI",sans-serif}
+body{
+  margin:0;min-height:100vh;min-height:100svh;
+  display:grid;place-items:center;padding:28px 16px;
+  background:#09111f url("/login-hero.jpg") center/cover no-repeat fixed;
+  position:relative;
+}
+body::before{
+  content:"";position:fixed;inset:0;pointer-events:none;
+  background:radial-gradient(ellipse at center,rgba(9,17,31,.28) 0%,rgba(9,17,31,.62) 100%);
+}
+main{
+  position:relative;z-index:1;
+  width:min(404px,100%);padding:36px 34px 30px;text-align:left;
+  border:1px solid rgba(255,255,255,.16);border-radius:14px;
+  background:rgba(255,255,255,.96);
+  backdrop-filter:blur(12px);
+  box-shadow:0 24px 64px rgba(2,6,23,.48),0 2px 10px rgba(2,6,23,.18);
+}
 svg{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;flex:none}
-.mark{display:inline-grid;place-items:center;width:40px;height:40px;border-radius:10px;background:#0f172a;color:#ffffff}
-.mark svg{width:22px;height:22px;stroke-width:1.6}
-h1{font-size:22px;letter-spacing:-.02em;line-height:1.25;margin:18px 0 4px;font-weight:650;color:#0f172a}
-p{margin:0;color:#64748b;font-size:13px}
+.brand{display:flex;align-items:center;gap:12px}
+.mark{display:grid;place-items:center;width:40px;height:40px;border-radius:10px;background:#0f172a;color:#ffffff;flex:none}
+.mark svg{width:21px;height:21px;stroke-width:1.65}
+h1{font-size:21px;letter-spacing:-.02em;line-height:1.2;margin:0;font-weight:650;color:#0f172a}
+.subtitle{margin:3px 0 0;color:#64748b;font-size:13px}
 form{margin-top:26px}
-.field{display:flex;align-items:center;gap:10px;padding:0 12px;height:44px;background:#ffffff;color:#64748b;border:1px solid #d1d5db;border-radius:8px;transition:border-color .15s,box-shadow .15s}
-.field+.field{margin-top:14px}
+.field-group+.field-group{margin-top:15px}
+.field-label{display:block;margin:0 0 6px;font-size:12.5px;font-weight:500;color:#334155}
+.field{display:flex;align-items:center;gap:10px;padding:0 12px;height:44px;background:#ffffff;color:#64748b;border:1px solid #cbd5e1;border-radius:8px;transition:border-color .15s,box-shadow .15s}
 .field:focus-within{border-color:#2563eb;box-shadow:0 0 0 3px rgba(37,99,235,.12);color:#2563eb}
 input,button{font:inherit;color:inherit;border:0;background:none;padding:0;min-width:0}
 input{flex:1;color:#0f172a;outline:none;height:100%;font-size:14px}
@@ -26,27 +44,40 @@ button{cursor:pointer}
 #submit{width:100%;height:44px;border-radius:8px;background:#0f172a;color:#ffffff;font-weight:600;font-size:14px;transition:background .15s}
 #submit:hover{background:#1e293b}
 #submit:disabled{opacity:.6;cursor:wait}
-#message{min-height:28px;display:grid;align-items:center;font-size:12.5px;color:#dc2626;margin:4px 0}
-footer{font-size:12px;color:#94a3b8;margin-top:22px;text-align:center}
+#message{min-height:24px;display:grid;align-items:center;font-size:12.5px;color:#dc2626;margin:6px 0}
+footer{font-size:12px;color:#94a3b8;margin-top:22px;padding-top:16px;border-top:1px solid #e2e8f0;text-align:center}
 [data-setup=false] .initial,[data-setup=true] .normal{display:none}
 details{text-align:left;margin:12px 0 0;font-size:12.5px;color:#475569}
 summary{cursor:pointer;color:#2563eb}
-code{display:block;overflow-wrap:anywhere;background:#f8fafc;border:1px solid #e5e7eb;color:#0f172a;padding:8px 10px;border-radius:6px;margin:6px 0;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:12px}
-@media(max-width:480px){main{padding:28px 20px}}
+code{display:block;overflow-wrap:anywhere;background:#f8fafc;border:1px solid #e2e8f0;color:#0f172a;padding:8px 10px;border-radius:6px;margin:6px 0;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:12px}
+@media(max-width:480px){main{padding:28px 22px 24px}}
 </style>
 <main>
-  <div class="mark"><svg viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="5.5" rx="8" ry="3.25"/><path d="M4 5.5V18c0 4.6 16 4.6 16 0V5.5M4 12c0 4.4 16 4.4 16 0"/></svg></div>
-  <h1>DB Console</h1>
-  <p class="normal">MySQL 数据库运维平台</p>
-  <p class="initial">首次使用 · 设置 dba 管理员密码</p>
+  <div class="brand">
+    <div class="mark"><svg viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="5.5" rx="8" ry="3.25"/><path d="M4 5.5V18c0 4.6 16 4.6 16 0V5.5M4 12c0 4.4 16 4.4 16 0"/></svg></div>
+    <div>
+      <h1>DB Console</h1>
+      <p class="subtitle normal">MySQL 数据库运维平台</p>
+      <p class="subtitle initial">首次使用 · 设置 dba 管理员密码</p>
+    </div>
+  </div>
   <form method="post">
-    <label class="field"><svg viewBox="0 0 24 24"><circle cx="12" cy="7" r="4"/><path d="M4 21v-2a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v2"/></svg>
-      <input name="name" aria-label="账号" placeholder="账号" autocomplete="username" autocapitalize="none" maxlength="32" required></label>
-    <label class="field initial"><svg viewBox="0 0 24 24"><circle cx="8" cy="15" r="5"/><path d="m12 11 8-8m-4 4 3 3"/></svg>
-      <input name="code" type="password" aria-label="初始化码" placeholder="一次性初始化码" autocomplete="off"></label>
-    <label class="field"><svg viewBox="0 0 24 24"><rect x="4" y="10" width="16" height="11" rx="3"/><path d="M7 10V7a5 5 0 1 1 10 0v3m-5 4v3"/></svg>
-      <input name="password" aria-label="密码" placeholder="密码" type="password" autocomplete="current-password" maxlength="128" required>
-      <button type="button" id="eye" aria-label="显示密码" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M2 12Q12-3 22 12Q12 27 2 12Z"/><circle cx="12" cy="12" r="3"/></svg></button></label>
+    <div class="field-group">
+      <span class="field-label">账号</span>
+      <label class="field"><svg viewBox="0 0 24 24"><circle cx="12" cy="7" r="4"/><path d="M4 21v-2a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v2"/></svg>
+        <input name="name" aria-label="账号" placeholder="请输入账号" autocomplete="username" autocapitalize="none" maxlength="32" required></label>
+    </div>
+    <div class="field-group initial">
+      <span class="field-label">一次性初始化码</span>
+      <label class="field"><svg viewBox="0 0 24 24"><circle cx="8" cy="15" r="5"/><path d="m12 11 8-8m-4 4 3 3"/></svg>
+        <input name="code" type="password" aria-label="初始化码" placeholder="粘贴一次性初始化码" autocomplete="off"></label>
+    </div>
+    <div class="field-group">
+      <span class="field-label">密码</span>
+      <label class="field"><svg viewBox="0 0 24 24"><rect x="4" y="10" width="16" height="11" rx="3"/><path d="M7 10V7a5 5 0 1 1 10 0v3m-5 4v3"/></svg>
+        <input name="password" aria-label="密码" placeholder="请输入密码" type="password" autocomplete="current-password" maxlength="128" required>
+        <button type="button" id="eye" aria-label="显示密码" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M2 12Q12-3 22 12Q12 27 2 12Z"/><circle cx="12" cy="12" r="3"/></svg></button></label>
+    </div>
     <details class="initial"><summary>如何获取初始化码？</summary>在部署目录执行以下命令，复制输出到上方输入框。
       <code>docker compose exec -T cmdb cat /data/dba-init-code</code>设置密码后初始化码即失效。</details>
     <div id="message" role="alert"></div>

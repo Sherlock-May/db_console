@@ -1288,3 +1288,18 @@ body[data-role=reader] :is([href$="/terminal"],#batch,[data-act^="edit/"],#btn-r
 @media(max-width:680px) {
   .ops-kpis, .ops-modules { grid-template-columns:1fr }
 }
+
+/* Physical backup tool check & remote install */
+.bk-xb-card{padding:12px 14px;border-radius:8px;border:1px solid var(--line);background:#f8fafc;font-size:12.5px;line-height:1.55}
+.bk-xb-card b{display:block;font-size:13px;margin-bottom:3px}
+.bk-xb-card p{margin:0;color:var(--muted)}
+.bk-xb-card.ok{border-color:#bbf7d0;background:#f0fdf4}
+.bk-xb-card.ok b{color:#15803d}
+.bk-xb-card.warn{border-color:#fed7aa;background:#fffbeb}
+.bk-xb-card.warn b{color:#b45309}
+.bk-xb-warn{margin-top:6px !important;color:var(--red) !important}
+.bk-xb-note{margin-top:6px !important;color:#334155 !important}
+.bk-xb-act{margin-top:10px}
+.bk-xb-ssh{display:grid;grid-template-columns:88px 66px 1fr auto;gap:8px;margin-top:10px;align-items:center}
+.bk-xb-ssh input{height:34px;padding:0 10px;border:1px solid var(--line);border-radius:6px;background:#fff;font-size:12.5px;min-width:0}
+@media(max-width:600px){.bk-xb-ssh{grid-template-columns:1fr 1fr}}

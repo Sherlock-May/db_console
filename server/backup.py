@@ -1,12 +1,18 @@
 """Backup policies, run history, 7-day statistics, and Agent sync/report API."""
 import json
+import os
 import re
 import secrets
 import threading
 import time
+from pathlib import Path
 
 import alerts
 import assets
+
+PACKAGES_DIR = Path(__file__).resolve().parent.parent / "packages"
+_XB_PKG_RE = re.compile(r"^percona-xtrabackup-(\d+)\.(\d+)(?:\.(\d+))?.*\.tar\.gz$")
+_VER_RE = re.compile(r"(\d+)\.(\d+)(?:\.(\d+))?")
 
 
 class BackupError(ValueError):
@@ -28,6 +34,122 @@ def setup(db):
     )""")
     db.execute("CREATE INDEX IF NOT EXISTS backup_runs_started ON backup_runs(started_at DESC)")
     db.execute("CREATE INDEX IF NOT EXISTS backup_runs_uid ON backup_runs(uid, started_at DESC)")
+
+
+def _parse_ver(text):
+    m = _VER_RE.search(str(text or ""))
+    if not m:
+        return None
+    return (int(m.group(1)), int(m.group(2)), int(m.group(3) or 0))
+
+
+def discover_xtrabackup_packages(pkg_dir=None):
+    base = Path(pkg_dir or os.environ.get("CMDB_PACKAGES_DIR") or PACKAGES_DIR)
+    found = {}
+    if not base.is_dir():
+        return found
+    for entry in sorted(base.iterdir()):
+        if not entry.is_file():
+            continue
+        m = _XB_PKG_RE.match(entry.name)
+        if not m:
+            continue
+        ver_t = (int(m.group(1)), int(m.group(2)), int(m.group(3) or 0))
+        series = f"{ver_t[0]}.{ver_t[1]}"
+        ver_s = f"{ver_t[0]}.{ver_t[1]}.{ver_t[2]}"
+        prev = found.get(series)
+        if not prev or ver_t > prev["tuple"]:
+            found[series] = {"series": series, "version": ver_s, "tuple": ver_t, "path": entry, "name": entry.name}
+    return found
+
+
+def xtrabackup_check(mysql_ver, installed_ver, packages=None):
+    pkgs = discover_xtrabackup_packages() if packages is None else packages
+    m_t = _parse_ver(mysql_ver)
+    m_str = f"{m_t[0]}.{m_t[1]}.{m_t[2]}" if m_t else (str(mysql_ver or "").strip() or "未知")
+    req = ""
+    if m_t:
+        if (m_t[0], m_t[1]) == (5, 7):
+            req = "2.4"
+        elif (m_t[0], m_t[1]) == (8, 0):
+            req = "8.0"
+        elif (m_t[0], m_t[1]) == (8, 4):
+            req = "8.4"
+    pkg = pkgs.get(req) if req else None
+    pkg_ok = bool(pkg)
+    pkg_warn = ""
+    if pkg and req == "8.0" and m_t and pkg["tuple"] < m_t:
+        pkg_ok = False
+        pkg_warn = (
+            f"平台当前 8.0 离线包为 {pkg['version']}，低于实例 MySQL {m_str}（需 ≥ 8.0.{m_t[2]}），"
+            "安装后物理备份会被 MySQL 拒绝；请将 packages/ 目录下的 8.0 安装包替换为 8.0.35 以上版本。"
+        )
+    i_t = _parse_ver(installed_ver)
+    i_str = f"{i_t[0]}.{i_t[1]}.{i_t[2]}" if i_t else ""
+    if not req:
+        ok, status = False, "unsupported"
+        reason = f"当前 MySQL 版本（{m_str}）暂不支持自动校验/安装物理备份工具"
+    elif not i_t:
+        ok, status = False, "missing"
+        reason = f"目标机未安装物理备份工具（MySQL {m_str} 需安装 {req} 系列）"
+    elif f"{i_t[0]}.{i_t[1]}" != req:
+        ok, status = False, "mismatch"
+        reason = f"目标机已装 {i_str}，但 MySQL {m_str} 须使用 {req} 系列"
+    elif req == "8.0" and i_t < m_t:
+        ok, status = False, "too_old"
+        reason = f"目标机已装 {i_str} 低于 MySQL {m_str}，须升级至 ≥ 8.0.{m_t[2]}"
+    else:
+        ok, status = True, "ok"
+        reason = f"已就绪：{i_str}（匹配 MySQL {m_str}）"
+    return {
+        "ok": ok,
+        "status": status,
+        "reason": reason,
+        "mysql_version": m_str,
+        "installed_version": i_str,
+        "required_series": req,
+        "package_available": bool(pkg),
+        "package_version": pkg["version"] if pkg else "",
+        "package_compatible": pkg_ok,
+        "package_warning": pkg_warn,
+    }
+
+
+def prepare_xtrabackup_install(db, body, now=None, pkg_dir=None):
+    now = int(now or time.time())
+    uid = str(body.get("uid") or "").strip()
+    if not re.fullmatch(r"[a-f0-9]{32}", uid):
+        raise BackupError("无效的实例标识。")
+    host, inst = _find_instance(db, uid)
+    if not host or not inst:
+        raise BackupError("目标实例不存在或已移除。")
+    if now - (host.get("seen") or 0) >= 180:
+        raise BackupError("目标主机已离线，无法远程安装。")
+    if not host.get("ip"):
+        raise BackupError("目标主机缺少 IP 地址，无法通过 SSH 安装。")
+    pkgs = discover_xtrabackup_packages(pkg_dir)
+    chk = xtrabackup_check(inst.get("version") or "", host.get("xtrabackup_version") or "", pkgs)
+    req = chk["required_series"]
+    if not req:
+        raise BackupError(chk["reason"])
+    pkg = pkgs.get(req)
+    if not pkg:
+        raise BackupError(f"平台 packages/ 目录未找到 {req} 系列离线安装包。")
+    if not chk["package_compatible"]:
+        raise BackupError(chk["package_warning"])
+    return host, inst, pkg, chk
+
+
+def record_xtrabackup_version(db, host_id, version):
+    row = db.execute("SELECT seen, payload FROM hosts WHERE id=?", (host_id,)).fetchone()
+    if not row:
+        return
+    try:
+        payload = json.loads(row[1])
+    except (TypeError, ValueError):
+        return
+    payload["xtrabackup_version"] = str(version or "")
+    db.execute("UPDATE hosts SET payload=? WHERE id=?", (json.dumps(payload, allow_nan=False), host_id))
 
 
 def _validate_hhmm(val):
@@ -271,6 +393,7 @@ def overview(db, now=None):
     ).fetchall():
         last_ok_by_uid[r[2]] = _run_dict(r)
 
+    pkgs = discover_xtrabackup_packages()
     items = []
     for h in hosts:
         is_online = now - (h.get("seen") or 0) < 180
@@ -278,15 +401,20 @@ def overview(db, now=None):
         supports = "backup_v1" in (h.get("features") or [])
         hname = h.get("hostname") or h["id"][:8]
         hip = h.get("ip") or ""
+        xb_ver = str(h.get("xtrabackup_version") or "")
         for inst in h.get("instances") or []:
             uid = inst.get("uid") or ""
             if not uid:
                 continue
             ep = assets.endpoint(inst) or str(inst.get("port") or "")
+            m_ver = str(inst.get("version") or "")
             items.append({
                 "uid": uid, "host": h["id"], "hostname": hname, "ip": hip, "endpoint": ep,
                 "target": f"{hname} ({hip}:{ep})" if hip else f"{hname}:{ep}",
                 "online": is_online, "supports_backup": supports, "nas_mounts": nas,
+                "mysql_version": m_ver,
+                "xtrabackup_version": xb_ver,
+                "xtrabackup_check": xtrabackup_check(m_ver, xb_ver, pkgs),
                 "policy": pol_map.get(uid),
                 "last_run": latest_by_uid.get(uid),
                 "last_success": last_ok_by_uid.get(uid),

@@ -268,3 +268,93 @@ def ssh_action(data, token, upgrade=None):
         raise DeployError("无法完成 SSH 操作，请检查服务器地址、端口、网络和 SSH/SFTP 服务。") from None
     finally:
         SLOT.release()
+
+
+def install_xtrabackup(data, pkg_path, series, expected_hostname=None):
+    pkg = Path(pkg_path)
+    if not pkg.is_file():
+        raise DeployError("平台离线安装包不存在，请检查 packages/ 目录。")
+    host = address(data.get("host"))
+    port = data.get("port", 22)
+    user = data.get("user", "root") or "root"
+    password = data.get("password", "") or ""
+    if type(port) is not int or not 1 <= port <= 65535:
+        raise DeployError("SSH 端口必须在 1 到 65535 之间。")
+    if not isinstance(user, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.@-]{0,63}", user):
+        raise DeployError("请输入有效的 SSH 用户名。")
+    if not isinstance(password, str) or len(password) > 512:
+        raise DeployError("SSH 密码格式不正确。")
+    mode = "password" if password else "auto"
+    if not SLOT.acquire(blocking=False):
+        raise DeployError("正在处理另一条 SSH 请求，请稍后重试。")
+    try:
+        with socket.create_connection((host, port), timeout=8) as connection, paramiko.Transport(connection) as ssh:
+            ssh.banner_timeout = 10
+            ssh.auth_timeout = 25
+            ssh.start_client(timeout=8)
+            key = ssh.get_remote_server_key()
+            known = paramiko.HostKeys(str(KNOWN)) if KNOWN.is_file() else paramiko.HostKeys()
+            name = host if port == 22 else "[{}]:{}".format(host, port)
+            entries = known.lookup(name)
+            if entries and not known.check(name, key):
+                raise DeployError("服务器密钥与本机 SSH 记录不符，请先核对服务器身份。")
+            method = authenticate(ssh, user, password, host, port, mode)
+            if not method:
+                return {"state": "need_password", "message": "SSH 密钥免密未通过，请输入目标机 SSH 密码以继续安装。"}
+            code, uid = run(ssh, "id -u")
+            if code:
+                raise DeployError("已登录，但无法识别服务器账号权限。")
+            privilege = "" if uid == "0" else "sudo -n "
+            if privilege and run(ssh, "sudo -n true")[0]:
+                raise DeployError("安装需要 root 或允许免密码 sudo 的 SSH 账号。")
+            code, system = run(ssh, "uname -sm")
+            if code or system != "Linux x86_64":
+                raise DeployError("离线包仅支持 Linux x86_64 服务器。")
+            _, hostname = run(ssh, "hostname")
+            if expected_hostname and hostname and hostname != expected_hostname:
+                raise DeployError(f"SSH 主机名（{hostname}）与目标实例主机（{expected_hostname}）不一致，已中止安装。")
+            code, stage = run(ssh, "mktemp -d /tmp/cmdb-xb.XXXXXXXX")
+            if code or not re.fullmatch(r"/tmp/cmdb-xb\.[A-Za-z0-9]+", stage):
+                raise DeployError("无法在目标机创建临时安装目录。")
+            q_stage = shlex.quote(stage)
+            install_dir = f"/usr/local/percona-xtrabackup-{series}"
+            try:
+                with paramiko.SFTPClient.from_transport(ssh) as sftp:
+                    sftp.get_channel().settimeout(90)
+                    sftp.put(str(pkg), stage + "/xb.tar.gz")
+                script = """
+set -eu
+STAGE="$1"
+DEST="$2"
+mkdir -p "$STAGE/unpack"
+tar -xzf "$STAGE/xb.tar.gz" -C "$STAGE/unpack"
+TOP=$(find "$STAGE/unpack" -mindepth 1 -maxdepth 1 -type d | head -n 1)
+test -n "$TOP"
+test -x "$TOP/bin/xtrabackup"
+rm -rf "$DEST.new"
+mv "$TOP" "$DEST.new"
+rm -rf "$DEST"
+mv "$DEST.new" "$DEST"
+ln -sf "$DEST/bin/xtrabackup" /usr/bin/xtrabackup
+if test -x "$DEST/bin/xbstream"; then
+  ln -sf "$DEST/bin/xbstream" /usr/bin/xbstream
+fi
+/usr/bin/xtrabackup --version 2>&1 | grep -i version | head -n 1
+"""
+                code, out = run(
+                    ssh,
+                    privilege + "sh -c " + shlex.quote(script) + " cmdb " + q_stage + " " + shlex.quote(install_dir),
+                    timeout=90,
+                )
+                if code:
+                    detail = out.strip() or "解压或运行校验失败（可能是目标机 glibc 版本不兼容）"
+                    raise DeployError("远程安装物理备份工具失败：" + detail[:240])
+                m = re.search(r"(?i)version\s+(\d+\.\d+(?:\.\d+)?)", out)
+                installed_ver = m.group(1) if m else ""
+                return {"state": "installed", "version": installed_ver, "output": out.strip(), "method": method}
+            finally:
+                run(ssh, "rm -rf -- " + q_stage)
+    except (OSError, EOFError, paramiko.SSHException):
+        raise DeployError("无法完成 SSH 安装，请检查目标机网络、端口和 SSH/SFTP 服务。") from None
+    finally:
+        SLOT.release()

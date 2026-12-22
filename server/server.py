@@ -11,7 +11,7 @@ from pathlib import Path
 from threading import Thread
 from urllib.parse import parse_qs, urlsplit
 
-from deploy import BUNDLE, REPORT_URL, DeployError, bundle_version, check_upgrade, config, ssh_action
+from deploy import BUNDLE, REPORT_URL, DeployError, bundle_version, check_upgrade, config, install_xtrabackup, ssh_action
 import auth
 import alerts
 import backup
@@ -37,6 +37,7 @@ SLOW_CSS = (WEB / "slow.css").read_bytes()
 UI_CSS = (WEB / "ui.css").read_bytes()
 UI_JS = (WEB / "ui.js").read_bytes()
 WORKSPACE = (WEB / "workspace.js").read_bytes()
+LOGIN_HERO = (WEB / "login-hero.jpg").read_bytes()
 RETENTION = 7 * 86400
 
 
@@ -141,6 +142,8 @@ class Handler(BaseHTTPRequestHandler):
                 if user["name"] != "dba":
                     html = re.sub(b"<!--dba-->.*?<!--/dba-->", b"", html, flags=re.S)
             return self.reply(200, html, "text/html; charset=utf-8")
+        if target.path == "/login-hero.jpg":
+            return self.reply(200, LOGIN_HERO, "image/jpeg")
         if not user:
             return self.reply(401, {"error": "请先登录"})
         if target.path in ("/api/users", "/api/settings", "/users.js") and user["name"] != "dba":
@@ -252,7 +255,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.server.server_port == 8080 and self.path in (
                 "/api/agent/ssh", "/api/agent/upgrade", "/api/agent/config", "/api/metadata", "/api/host/delete",
                 "/api/settings", "/api/settings/test-dingtalk", "/api/inspect/run",
-                "/api/backup/policy", "/api/backup/run"):
+                "/api/backup/policy", "/api/backup/run", "/api/backup/install-xtrabackup"):
             return self.agent_action()
         if self.server.server_port != 8081 or self.path != "/api/report":
             return self.reply(404, {"error": "not found"})
@@ -383,6 +386,20 @@ class Handler(BaseHTTPRequestHandler):
                 with closing(sqlite3.connect(DB)) as db, db:
                     db.execute("BEGIN IMMEDIATE")
                     result = backup.trigger_manual(db, data)
+            elif self.path == "/api/backup/install-xtrabackup":
+                with closing(sqlite3.connect(DB)) as db:
+                    host_obj, _, pkg, _ = backup.prepare_xtrabackup_install(db, data)
+                ssh_req = {
+                    "host": host_obj["ip"],
+                    "port": int(data.get("port") or 22),
+                    "user": str(data.get("user") or "root").strip() or "root",
+                    "password": str(data.get("password") or ""),
+                }
+                result = install_xtrabackup(ssh_req, pkg["path"], pkg["series"], expected_hostname=host_obj.get("hostname"))
+                if result.get("state") == "installed":
+                    with closing(sqlite3.connect(DB)) as db, db:
+                        db.execute("BEGIN IMMEDIATE")
+                        backup.record_xtrabackup_version(db, host_obj["id"], result.get("version") or pkg["version"])
             elif self.path == "/api/agent/config":
                 result = {"config": config(data.get("report_url", REPORT_URL), TOKEN.decode())}
             elif self.path == "/api/agent/upgrade":

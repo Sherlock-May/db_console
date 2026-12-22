@@ -94,3 +94,31 @@ class BackupTest(unittest.TestCase):
         self.assertEqual(data['report']['today_success'], 205)
         self.assertEqual(data['report']['daily'][-2]['success'], 1)
         self.assertEqual(data['report']['bytes_7d'], 2060)
+
+
+    def test_xtrabackup_version_strict_check(self):
+        pkgs = {
+            "2.4": {"series": "2.4", "version": "2.4.29", "tuple": (2, 4, 29), "name": "percona-xtrabackup-2.4.29.tar.gz"},
+            "8.0": {"series": "8.0", "version": "8.0.14", "tuple": (8, 0, 14), "name": "percona-xtrabackup-8.0.14.tar.gz"},
+        }
+        c57 = backup.xtrabackup_check("5.7.30-log", "", pkgs)
+        self.assertFalse(c57["ok"])
+        self.assertEqual(c57["required_series"], "2.4")
+        self.assertTrue(c57["package_compatible"])
+
+        c57_ok = backup.xtrabackup_check("5.7.30-log", "2.4.29", pkgs)
+        self.assertTrue(c57_ok["ok"])
+
+        c80_old_pkg = backup.xtrabackup_check("8.0.18", "", pkgs)
+        self.assertFalse(c80_old_pkg["ok"])
+        self.assertEqual(c80_old_pkg["required_series"], "8.0")
+        self.assertFalse(c80_old_pkg["package_compatible"])
+        self.assertIn("8.0.14", c80_old_pkg["package_warning"])
+
+        pkgs_new = dict(pkgs, **{"8.0": {"series": "8.0", "version": "8.0.35", "tuple": (8, 0, 35), "name": "percona-xtrabackup-8.0.35.tar.gz"}})
+        c80_new = backup.xtrabackup_check("8.0.18", "", pkgs_new)
+        self.assertTrue(c80_new["package_compatible"])
+
+        c80_mismatch = backup.xtrabackup_check("8.0.18", "2.4.29", pkgs_new)
+        self.assertFalse(c80_mismatch["ok"])
+        self.assertEqual(c80_mismatch["status"], "mismatch")
